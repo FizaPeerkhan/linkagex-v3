@@ -4,7 +4,8 @@
 Reproduce from the repository root:
     python3 evaluation/run_evaluation.py
 Requirements: Python 3.10+, standard library only. No network, no fitted models.
-Determinism: fixed split file (LINKAGEX_SPLITS_V3.csv); bootstrap uses seed 42.
+Determinism: fixed split file (LINKAGEX_SPLITS_V3.csv); query bootstrap seed 42,
+campaign-cluster bootstrap seed 43 (1,000 resamples each).
 Outputs (written next to this script):
     EVALUATION_REPORT.md, retrieval_metrics_by_query.csv, clustering_assignments.csv
 
@@ -16,14 +17,14 @@ Strategies are compared separately; no fitted or hand-tuned score weights:
   5. cascade_identifier_bm25       identifier matches first, then BM25 fills top-10
   6. cascade_identifier_behaviour_communication
                                    identifier matches first, then behaviour+communication fill
-  7. multisignal_fusion            reciprocal rank fusion (k=60) of the four rankings
+  7. multisignal_fusion_rrf        reciprocal rank fusion (k=60) of the four rankings
 
-Ground-truth columns (ground_truth_campaign_id, synthetic_scenario_id,
-attack_pattern_id, spatiotemporal_cluster_id) and pairwise labels are NEVER
-used as retrieval or clustering features; they are used only for scoring.
-Unannotated pairs are UNJUDGED: excluded from metrics, never treated as irrelevant.
+Ground-truth and annotation fields are excluded from retrieval and clustering
+features. They are used for relevance evaluation, clustering evaluation, and
+campaign-grouped uncertainty estimation. Unannotated pairs are UNJUDGED:
+excluded from metrics, never treated as irrelevant.
 """
-import csv, json, math, os, random, re
+import csv, json, math, os, random, re, inspect
 from collections import defaultdict, Counter, deque
 from datetime import datetime
 
@@ -31,16 +32,45 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.dirname(os.path.abspath(__file__))
 random.seed(42)
 
-# ---------------- leakage audit ----------------
-GT_COLUMNS = {"ground_truth_campaign_id", "synthetic_scenario_id", "attack_pattern_id",
-              "spatiotemporal_cluster_id", "relationship_label", "shared_identifier_flag",
-              "shared_identifier_types", "behaviour_similarity_flag", "semantic_similarity_expected",
-              "same_ground_truth_campaign_flag", "scenario_type"}
-FEATURE_COLUMNS = {"complaint_text", "behavioural_tags", "modus_operandi", "deception_method",
-                   "communication_channel", "attacker_phone_numbers", "attacker_email_addresses",
-                   "attacker_upi_ids", "attacker_urls", "attacker_domains",
-                   "attacker_social_media_handles", "attacker_bank_accounts", "attacker_ifsc_codes",
-                   "attacker_ip_addresses", "attacker_crypto_wallets", "other_attacker_identifiers"}
+# ---------------- schema policy: explicit classification lists ----------------
+ANNOTATION_COLUMNS = {
+    # master ground-truth / annotation columns
+    "ground_truth_campaign_id", "synthetic_scenario_id", "attack_pattern_id",
+    "spatiotemporal_cluster_id", "reported_digital_identifiers", "psychological_manipulation_tactics",
+    # pairwise keys and annotation fields
+    "pair_id", "complaint_id_a", "complaint_id_b", "relationship_label", "shared_identifier_flag",
+    "shared_identifier_types", "behaviour_similarity_flag", "semantic_similarity_expected",
+    "same_ground_truth_campaign_flag", "scenario_type", "annotation_basis",
+    "behavioural_relationship", "temporal_relationship", "geographical_relationship",
+    "communication_relationship", "crime_category_relationship", "evidence_description",
+    "annotation_confidence", "shared_reported_digital_identifier_flag",
+    "shared_reported_digital_identifier_types", "psychological_manipulation_tactics_similarity_flag",
+}
+GT_COLUMNS = ANNOTATION_COLUMNS  # backward-compatible alias
+PERMITTED_FEATURE_COLUMNS = {
+    "complaint_text", "behavioural_tags", "modus_operandi", "deception_method", "communication_channel",
+    "attacker_phone_numbers", "attacker_email_addresses", "attacker_upi_ids", "attacker_urls",
+    "attacker_domains", "attacker_social_media_handles", "attacker_bank_accounts", "attacker_ifsc_codes",
+    "attacker_ip_addresses", "attacker_crypto_wallets", "other_attacker_identifiers",
+    # clustering features
+    "incident_latitude", "incident_longitude", "incident_start_timestamp",
+}
+NON_FEATURE_COLUMNS = {
+    "amount_recovered", "approved_complaint_text", "attacker_action", "communication_sequence",
+    "complainant_type", "complainant_victim_relation", "complaint_id", "complaint_source",
+    "complaint_timestamp", "crime_category", "crime_subcategory", "incident_city", "incident_date",
+    "incident_district", "incident_duration_minutes", "incident_end_timestamp", "incident_sequence",
+    "incident_state", "incident_time_of_day", "ncrb_crime_head", "original_language",
+    "other_reported_digital_identifiers", "primary_communication_channel", "record_origin",
+    "related_transaction_ids", "reported_targeting_method", "reported_victim_exposure_context",
+    "reported_vulnerability_factors", "total_amount_lost", "transaction_currency", "transactions",
+    "user_id", "victim_action", "victim_age_group", "victim_city", "victim_district", "victim_email",
+    "victim_entity_type", "victim_gender", "victim_interaction_context", "victim_organization_sector",
+    "victim_organization_type", "victim_phone_number", "victim_profession", "victim_profession_detail",
+    "victim_state",
+}
+FEATURE_COLUMNS = PERMITTED_FEATURE_COLUMNS  # backward-compatible alias
+
 ATTACKER_FIELDS = ["attacker_phone_numbers","attacker_email_addresses","attacker_upi_ids","attacker_urls",
                    "attacker_domains","attacker_social_media_handles","attacker_bank_accounts","attacker_ifsc_codes",
                    "attacker_ip_addresses","attacker_crypto_wallets","other_attacker_identifiers"]
@@ -51,7 +81,6 @@ FEATURE_SOURCES = {
     "behaviour_feats": {"behavioural_tags", "modus_operandi"},
     "channel_sets": {"communication_channel"},
 }
-# Leakage audit is executed against the actual CSV schemas below.
 
 def read_csv(name):
     with open(os.path.join(ROOT, name), encoding="utf-8") as f:
@@ -70,7 +99,6 @@ clusters = read_csv("LINKAGEX_SPATIOTEMPORAL_CLUSTERS_V3.csv")
 BY_ID = {r["complaint_id"]: r for r in master}
 IDS = list(BY_ID)
 split_of = {r["complaint_id"]: r["split"] for r in splits}
-
 
 # ---------------- identifier index ----------------
 value_to_docs = defaultdict(set)
@@ -204,6 +232,7 @@ STRATEGIES = {
     "multisignal_fusion_rrf": multisignal_fusion,
 }
 
+# ---------------- executable leakage audit ----------------
 STRATEGY_FEATURES = {
     "identifier": {"doc_values"},
     "bm25": {"doc_tokens"},
@@ -215,34 +244,66 @@ STRATEGY_FEATURES = {
 }
 SOURCE_COLUMNS = {s: set().union(*(FEATURE_SOURCES[x] for x in srcs))
                   for s, srcs in STRATEGY_FEATURES.items()}
+FEATURE_FUNCTIONS = [identifier_full_rank, bm25_full_rank, behaviour_score, behaviour_full_rank,
+                     communication_full_rank, cascade_identifier_bm25,
+                     cascade_identifier_behaviour_communication, multisignal_fusion]
 
 def audit_leakage(master_fields, pairwise_fields):
-    """Executable audit against the actual CSV schemas. Fails loudly on any problem."""
+    """Executable schema-policy and feature-usage audit. Fails loudly on any problem."""
     problems = []
+    master_set = set(master_fields)
+    # complete schema policy: every master column classified exactly once
+    for col in master_set:
+        classes = [name for name, s in [("feature", PERMITTED_FEATURE_COLUMNS),
+                                        ("annotation", ANNOTATION_COLUMNS),
+                                        ("non-feature", NON_FEATURE_COLUMNS)] if col in s]
+        if len(classes) != 1:
+            problems.append(f"master column {col} must be classified exactly once: {classes}")
     for feature in FEATURE_COLUMNS:
-        if feature not in master_fields:
+        if feature not in master_set:
             problems.append(f"declared feature missing from master schema: {feature}")
     for src, cols in FEATURE_SOURCES.items():
-        if cols & GT_COLUMNS:
-            problems.append(f"ground-truth column in feature source {src}: {cols & GT_COLUMNS}")
+        if cols & ANNOTATION_COLUMNS:
+            problems.append(f"annotation column in feature source {src}: {cols & ANNOTATION_COLUMNS}")
         for c in cols:
-            if c not in master_fields:
+            if c not in PERMITTED_FEATURE_COLUMNS:
+                problems.append(f"feature source {src} uses non-permitted column: {c}")
+            if c not in master_set:
                 problems.append(f"feature source {src} uses unknown master column: {c}")
     for strat, srcs in STRATEGY_FEATURES.items():
         unknown = set(srcs) - set(FEATURE_SOURCES)
         if unknown:
             problems.append(f"strategy {strat} uses undeclared feature sources: {unknown}")
         cols = SOURCE_COLUMNS[strat]
-        if cols & GT_COLUMNS:
-            problems.append(f"strategy {strat} uses ground-truth columns: {cols & GT_COLUMNS}")
+        if cols & ANNOTATION_COLUMNS:
+            problems.append(f"strategy {strat} uses annotation columns: {cols & ANNOTATION_COLUMNS}")
         for c in cols:
-            if c not in master_fields:
+            if c not in master_set:
                 problems.append(f"strategy {strat} uses unknown master column: {c}")
     for gc in ["relationship_label", "shared_identifier_flag", "shared_identifier_types"]:
         if gc not in pairwise_fields:
             problems.append(f"expected pairwise ground-truth column missing: {gc}")
-        if gc in FEATURE_COLUMNS:
-            problems.append(f"pairwise ground-truth column declared as feature: {gc}")
+        if gc in PERMITTED_FEATURE_COLUMNS:
+            problems.append(f"pairwise ground-truth column permitted as feature: {gc}")
+    # actual feature-function usage scan: source objects and record column accesses
+    used_sources = set()
+    used_record_columns = set()
+    for fn in FEATURE_FUNCTIONS:
+        code = inspect.getsource(fn)
+        for name in FEATURE_SOURCES:
+            if re.search(rf"\b{re.escape(name)}\b", code):
+                used_sources.add(name)
+        for m in re.finditer(r"\[[\"']([a-z_]+)[\"']\]", code):
+            used_record_columns.add(m.group(1))
+    for name in used_sources:
+        if name not in FEATURE_SOURCES:
+            problems.append(f"feature function uses undeclared source: {name}")
+        for c in FEATURE_SOURCES.get(name, set()):
+            if c not in PERMITTED_FEATURE_COLUMNS:
+                problems.append(f"feature source {name} uses non-permitted column: {c}")
+    for c in used_record_columns:
+        if c != "complaint_id" and c not in PERMITTED_FEATURE_COLUMNS:
+            problems.append(f"feature function accesses non-permitted column: {c}")
     if problems:
         raise AssertionError("LEAKAGE AUDIT FAILED: " + "; ".join(problems))
     return True
@@ -277,37 +338,26 @@ def evaluate_strategy(name, rank_fn):
                           "unjudged_retrieved": len(unjudged_hits)})
     return per_query
 
-def bootstrap_ci(values, metric, n_boot=1000, seed=42):
+def bootstrap_ci(rows, metric, n_boot=1000, seed=42):
     rng = random.Random(seed)
-    n = len(values)
+    n = len(rows)
     means = []
     for _ in range(n_boot):
-        sample = [values[rng.randrange(n)][metric] for _ in range(n)]
+        sample = [rows[rng.randrange(n)][metric] for _ in range(n)]
         means.append(sum(sample) / n)
     means.sort()
     lo = means[int(0.025 * n_boot)]
     hi = means[int(0.975 * n_boot) - 1]
     return round(lo, 4), round(hi, 4)
 
-def paired_bootstrap_diff(rows_a, rows_b, metric, n_boot=1000, seed=42):
-    assert [r["query_id"] for r in rows_a] == [r["query_id"] for r in rows_b]
-    diffs = [a[metric] - b[metric] for a, b in zip(rows_a, rows_b)]
-    n = len(diffs)
-    rng = random.Random(seed)
-    means = []
-    for _ in range(n_boot):
-        sample = [diffs[rng.randrange(n)] for _ in range(n)]
-        means.append(sum(sample) / n)
-    means.sort()
-    mean_diff = sum(diffs) / n
-    lo = means[int(0.025 * n_boot)]
-    hi = means[int(0.975 * n_boot) - 1]
-    return round(mean_diff, 4), round(lo, 4), round(hi, 4)
-
 query_cluster = {}
 for q in judged_queries:
     camp = BY_ID[q]["ground_truth_campaign_id"]
     query_cluster[q] = camp if camp else "Q:" + q
+bootstrap_groups = set(query_cluster.values())
+n_bootstrap_groups = len(bootstrap_groups)
+n_campaign_groups = sum(1 for g in bootstrap_groups if g.startswith("CAMPAIGN_"))
+n_singleton_groups = n_bootstrap_groups - n_campaign_groups
 
 def cluster_bootstrap_ci(rows, metric, n_boot=1000, seed=43):
     """Campaign-level cluster bootstrap: all queries of a campaign are resampled together."""
@@ -326,6 +376,21 @@ def cluster_bootstrap_ci(rows, metric, n_boot=1000, seed=43):
         means.append(total_sum / total_n)
     means.sort()
     return round(means[int(0.025 * n_boot)], 4), round(means[int(0.975 * n_boot) - 1], 4)
+
+def paired_bootstrap_diff(rows_a, rows_b, metric, n_boot=1000, seed=42):
+    assert [r["query_id"] for r in rows_a] == [r["query_id"] for r in rows_b]
+    diffs = [a[metric] - b[metric] for a, b in zip(rows_a, rows_b)]
+    n = len(diffs)
+    rng = random.Random(seed)
+    means = []
+    for _ in range(n_boot):
+        sample = [diffs[rng.randrange(n)] for _ in range(n)]
+        means.append(sum(sample) / n)
+    means.sort()
+    mean_diff = sum(diffs) / n
+    lo = means[int(0.025 * n_boot)]
+    hi = means[int(0.975 * n_boot) - 1]
+    return round(mean_diff, 4), round(lo, 4), round(hi, 4)
 
 def paired_cluster_bootstrap_diff(rows_a, rows_b, metric, n_boot=1000, seed=43):
     assert [r["query_id"] for r in rows_a] == [r["query_id"] for r in rows_b]
@@ -481,9 +546,13 @@ def row_for(s):
             f"{s['recall@10']} {s['recall@10_ci95']} | {s['mrr']} {s['mrr_ci95']} | "
             f"{s['avg_confirmed_negative_retrieved']} | {s['avg_unjudged_retrieved']} |")
 
+results_rows_md = "\n".join(row_for(s) for s in all_summaries)
 cluster_table_md = "\n".join(
     f"| {s['strategy']} | {s['precision@10_cluster_ci95']} | {s['recall@10_cluster_ci95']} | {s['mrr_cluster_ci95']} |"
     for s in all_summaries)
+paired_table_md = "\n".join(
+    f"| {p['comparison']} | {p['metric']} | {p['mean_delta']} {p['ci95']} | {p['cluster_ci95']} |"
+    for p in paired_results)
 
 report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparison
 
@@ -506,14 +575,18 @@ report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparis
   the denominator but not the numerator), which biases precision downward. The average number of
   unjudged items retrieved per query is reported per strategy below; confirmed-negative retrieval
   is reported separately.
+- **Judgment-relative metrics:** Recall@10 and MRR are also measured against known positive
+  annotations, not every truly relevant candidate. All three metrics are judgment-relative
+  retrieval metrics, with Precision@10 specifically conservative under incomplete judgments.
 - **Candidate pool:** all other complaints in the corpus (full-corpus retrieval; always > 10 candidates).
 - **Precision@10 definition:** hits divided by **10 for every query**, even when a strategy returns
   fewer than 10 candidates (short identifier lists are therefore penalised, not normalised away).
 - **No ground-truth leakage (audited):** retrieval/clustering features come only from
   complaint text, behavioural tags, modus operandi, communication channels and
-  attacker-associated identifier fields. `ground_truth_campaign_id`, `synthetic_scenario_id`,
-  `attack_pattern_id`, `spatiotemporal_cluster_id` and all pairwise labels are used **only
-  for scoring**. Automated audit: **{'PASS' if LEAKAGE_AUDIT_PASS else 'FAIL'}**.
+  attacker-associated identifier fields. Ground-truth and annotation fields are **excluded from
+  retrieval and clustering features**; they are used for relevance evaluation, clustering
+  evaluation, and campaign-grouped uncertainty estimation. Executable schema-policy and
+  feature-usage audit: **{'PASS' if LEAKAGE_AUDIT_PASS else 'FAIL'}**.
 
 ## 2. Strategy implementations (deterministic, no fitted weights)
 - **identifier:** candidates sharing >=1 attacker identifier value; ranked by number of shared
@@ -529,24 +602,27 @@ report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparis
 - **multisignal_fusion_rrf:** reciprocal rank fusion (k=60, fixed a priori) over the identifier,
   BM25, behaviour and communication full rankings; equal weight per signal, no fitted weights.
 
-## 3. Results (test split; mean with bootstrap 95% CI, 1,000 resamples, seed 42)
+## 3. Results (test split; mean with query-bootstrap 95% CI, 1,000 resamples, seed 42)
 | Strategy | Precision@10 [95% CI] | Recall@10 [95% CI] | MRR [95% CI] | Avg confirmed-neg retrieved | Avg unjudged retrieved |
-|---|---|---|---|---|
-{chr(10).join(row_for(s) for s in all_summaries)}
+|---|---|---|---|---|---|
+{results_rows_md}
 
 ### Campaign-cluster bootstrap 95% CIs (all queries of a campaign resampled together)
+Bootstrap groups: **{n_bootstrap_groups} independent groups — {n_campaign_groups} actual campaign
+groups and {n_singleton_groups} singleton query groups** (queries without
+`ground_truth_campaign_id` are resampled individually).
 | Strategy | Precision@10 cluster CI | Recall@10 cluster CI | MRR cluster CI |
 |---|---|---|---|
 {cluster_table_md}
 
 Per-query metrics: `retrieval_metrics_by_query.csv` (includes per-query unjudged retrieval counts).
 
-## 3b. Paired bootstrap differences (per-query, seed 42)
+## 3b. Paired bootstrap differences (per-query)
 Paired per-query differences between strategies, bootstrapped over queries; a CI excluding 0
-indicates a statistically distinguishable difference on this benchmark.
+indicates a statistically distinguishable difference **on this benchmark**.
 | Comparison (A - B) | Metric | Mean delta [query-bootstrap 95% CI] | Cluster-bootstrap 95% CI |
 |---|---|---|---|
-{chr(10).join(f"| {p['comparison']} | {p['metric']} | {p['mean_delta']} {p['ci95']} | {p['cluster_ci95']} |" for p in paired_results)}
+{paired_table_md}
 
 ## 4. Spatiotemporal clustering
 DBSCAN with haversine distance on the {n} new complaints with cluster ground truth;
@@ -571,7 +647,8 @@ Assignments: `clustering_assignments.csv`.
 - Run from the repository root: `python3 evaluation/run_evaluation.py`.
 - Requirements: Python 3.10+, standard library only; no network or fitted models.
 - Fixed inputs: `LINKAGEX_SPLITS_V3.csv` (test split), master, pairwise and cluster CSVs.
-- Determinism: no fitted randomness; query-level bootstrap uses seed 42 and campaign-cluster bootstrap uses seed 43 (1,000 resamples each).
+- Determinism: no fitted randomness; query-level bootstrap uses seed 42 and campaign-cluster
+  bootstrap uses seed 43 (1,000 resamples each).
 - Saved outputs: `EVALUATION_REPORT.md`, `retrieval_metrics_by_query.csv`,
   `clustering_assignments.csv` (committed alongside this script).
 
@@ -580,6 +657,12 @@ Assignments: `clustering_assignments.csv`.
   real-world investigative effectiveness.
 - Query metrics are **conditional on having positive annotations** ({len(judged_queries)} of
   {len(test_queries)} test complaints); behaviour on complaints with no known links is not measured.
+- **Annotation–feature alignment:** some benchmark labels are constructed using signals that the
+  retrieval strategies also examine (for example, behavioural similarity annotations use
+  behavioural tags, which the behaviour strategy also uses). Results therefore partly measure how
+  well strategies recover relationships encoded by the synthetic annotation rules; they are useful
+  for comparing approaches within this benchmark but are **not independent evidence** that
+  strategies can discover previously unknown investigative relationships in real complaints.
 - Query-level bootstrap may underestimate uncertainty from campaign dependence; campaign-cluster
   bootstrap CIs are reported alongside for comparison. Differences are described as statistically
   distinguishable **on this benchmark**, not as general superiority.

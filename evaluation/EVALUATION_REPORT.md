@@ -19,14 +19,18 @@
   the denominator but not the numerator), which biases precision downward. The average number of
   unjudged items retrieved per query is reported per strategy below; confirmed-negative retrieval
   is reported separately.
+- **Judgment-relative metrics:** Recall@10 and MRR are also measured against known positive
+  annotations, not every truly relevant candidate. All three metrics are judgment-relative
+  retrieval metrics, with Precision@10 specifically conservative under incomplete judgments.
 - **Candidate pool:** all other complaints in the corpus (full-corpus retrieval; always > 10 candidates).
 - **Precision@10 definition:** hits divided by **10 for every query**, even when a strategy returns
   fewer than 10 candidates (short identifier lists are therefore penalised, not normalised away).
 - **No ground-truth leakage (audited):** retrieval/clustering features come only from
   complaint text, behavioural tags, modus operandi, communication channels and
-  attacker-associated identifier fields. `ground_truth_campaign_id`, `synthetic_scenario_id`,
-  `attack_pattern_id`, `spatiotemporal_cluster_id` and all pairwise labels are used **only
-  for scoring**. Automated audit: **PASS**.
+  attacker-associated identifier fields. Ground-truth and annotation fields are **excluded from
+  retrieval and clustering features**; they are used for relevance evaluation, clustering
+  evaluation, and campaign-grouped uncertainty estimation. Executable schema-policy and
+  feature-usage audit: **PASS**.
 
 ## 2. Strategy implementations (deterministic, no fitted weights)
 - **identifier:** candidates sharing >=1 attacker identifier value; ranked by number of shared
@@ -42,9 +46,9 @@
 - **multisignal_fusion_rrf:** reciprocal rank fusion (k=60, fixed a priori) over the identifier,
   BM25, behaviour and communication full rankings; equal weight per signal, no fitted weights.
 
-## 3. Results (test split; mean with bootstrap 95% CI, 1,000 resamples, seed 42)
+## 3. Results (test split; mean with query-bootstrap 95% CI, 1,000 resamples, seed 42)
 | Strategy | Precision@10 [95% CI] | Recall@10 [95% CI] | MRR [95% CI] | Avg confirmed-neg retrieved | Avg unjudged retrieved |
-|---|---|---|---|---|
+|---|---|---|---|---|---|
 | identifier | 0.1258 [0.114, 0.1383] | 0.3162 [0.2868, 0.3445] | 0.4774 [0.4386, 0.5132] | 0.0 | 0.0 |
 | bm25 | 0.042 [0.0373, 0.0471] | 0.0995 [0.0872, 0.1126] | 0.1204 [0.1016, 0.1396] | 0.042 | 9.538 |
 | behaviour | 0.047 [0.0372, 0.0571] | 0.1028 [0.0823, 0.1238] | 0.058 [0.0448, 0.0729] | 0.123 | 9.407 |
@@ -54,6 +58,9 @@
 | multisignal_fusion_rrf | 0.1089 [0.0967, 0.1212] | 0.2511 [0.2244, 0.2777] | 0.3048 [0.2734, 0.3379] | 0.087 | 8.824 |
 
 ### Campaign-cluster bootstrap 95% CIs (all queries of a campaign resampled together)
+Bootstrap groups: **168 independent groups — 125 actual campaign
+groups and 43 singleton query groups** (queries without
+`ground_truth_campaign_id` are resampled individually).
 | Strategy | Precision@10 cluster CI | Recall@10 cluster CI | MRR cluster CI |
 |---|---|---|---|
 | identifier | [0.1, 0.153] | [0.2629, 0.3707] | [0.4207, 0.5328] |
@@ -66,9 +73,9 @@
 
 Per-query metrics: `retrieval_metrics_by_query.csv` (includes per-query unjudged retrieval counts).
 
-## 3b. Paired bootstrap differences (per-query, seed 42)
+## 3b. Paired bootstrap differences (per-query)
 Paired per-query differences between strategies, bootstrapped over queries; a CI excluding 0
-indicates a statistically distinguishable difference on this benchmark.
+indicates a statistically distinguishable difference **on this benchmark**.
 | Comparison (A - B) | Metric | Mean delta [query-bootstrap 95% CI] | Cluster-bootstrap 95% CI |
 |---|---|---|---|
 | cascade_identifier_bm25 - identifier | precision@10 | 0.0182 [0.0151, 0.0216] | [0.0138, 0.0231] |
@@ -104,7 +111,8 @@ Assignments: `clustering_assignments.csv`.
 - Run from the repository root: `python3 evaluation/run_evaluation.py`.
 - Requirements: Python 3.10+, standard library only; no network or fitted models.
 - Fixed inputs: `LINKAGEX_SPLITS_V3.csv` (test split), master, pairwise and cluster CSVs.
-- Determinism: no fitted randomness; query-level bootstrap uses seed 42 and campaign-cluster bootstrap uses seed 43 (1,000 resamples each).
+- Determinism: no fitted randomness; query-level bootstrap uses seed 42 and campaign-cluster
+  bootstrap uses seed 43 (1,000 resamples each).
 - Saved outputs: `EVALUATION_REPORT.md`, `retrieval_metrics_by_query.csv`,
   `clustering_assignments.csv` (committed alongside this script).
 
@@ -113,6 +121,12 @@ Assignments: `clustering_assignments.csv`.
   real-world investigative effectiveness.
 - Query metrics are **conditional on having positive annotations** (643 of
   750 test complaints); behaviour on complaints with no known links is not measured.
+- **Annotation–feature alignment:** some benchmark labels are constructed using signals that the
+  retrieval strategies also examine (for example, behavioural similarity annotations use
+  behavioural tags, which the behaviour strategy also uses). Results therefore partly measure how
+  well strategies recover relationships encoded by the synthetic annotation rules; they are useful
+  for comparing approaches within this benchmark but are **not independent evidence** that
+  strategies can discover previously unknown investigative relationships in real complaints.
 - Query-level bootstrap may underestimate uncertainty from campaign dependence; campaign-cluster
   bootstrap CIs are reported alongside for comparison. Differences are described as statistically
   distinguishable **on this benchmark**, not as general superiority.
