@@ -51,10 +51,7 @@ FEATURE_SOURCES = {
     "behaviour_feats": {"behavioural_tags", "modus_operandi"},
     "channel_sets": {"communication_channel"},
 }
-LEAKAGE_AUDIT_PASS = (
-    not (FEATURE_COLUMNS & GT_COLUMNS)
-    and all(src <= FEATURE_COLUMNS and not (src & GT_COLUMNS) for src in FEATURE_SOURCES.values())
-)
+# Leakage audit is executed against the actual CSV schemas below.
 
 def read_csv(name):
     with open(os.path.join(ROOT, name), encoding="utf-8") as f:
@@ -207,6 +204,51 @@ STRATEGIES = {
     "multisignal_fusion_rrf": multisignal_fusion,
 }
 
+STRATEGY_FEATURES = {
+    "identifier": {"doc_values"},
+    "bm25": {"doc_tokens"},
+    "behaviour": {"behaviour_feats"},
+    "communication": {"channel_sets"},
+    "cascade_identifier_bm25": {"doc_values", "doc_tokens"},
+    "cascade_identifier_behaviour_communication": {"doc_values", "behaviour_feats", "channel_sets"},
+    "multisignal_fusion_rrf": {"doc_values", "doc_tokens", "behaviour_feats", "channel_sets"},
+}
+SOURCE_COLUMNS = {s: set().union(*(FEATURE_SOURCES[x] for x in srcs))
+                  for s, srcs in STRATEGY_FEATURES.items()}
+
+def audit_leakage(master_fields, pairwise_fields):
+    """Executable audit against the actual CSV schemas. Fails loudly on any problem."""
+    problems = []
+    for feature in FEATURE_COLUMNS:
+        if feature not in master_fields:
+            problems.append(f"declared feature missing from master schema: {feature}")
+    for src, cols in FEATURE_SOURCES.items():
+        if cols & GT_COLUMNS:
+            problems.append(f"ground-truth column in feature source {src}: {cols & GT_COLUMNS}")
+        for c in cols:
+            if c not in master_fields:
+                problems.append(f"feature source {src} uses unknown master column: {c}")
+    for strat, srcs in STRATEGY_FEATURES.items():
+        unknown = set(srcs) - set(FEATURE_SOURCES)
+        if unknown:
+            problems.append(f"strategy {strat} uses undeclared feature sources: {unknown}")
+        cols = SOURCE_COLUMNS[strat]
+        if cols & GT_COLUMNS:
+            problems.append(f"strategy {strat} uses ground-truth columns: {cols & GT_COLUMNS}")
+        for c in cols:
+            if c not in master_fields:
+                problems.append(f"strategy {strat} uses unknown master column: {c}")
+    for gc in ["relationship_label", "shared_identifier_flag", "shared_identifier_types"]:
+        if gc not in pairwise_fields:
+            problems.append(f"expected pairwise ground-truth column missing: {gc}")
+        if gc in FEATURE_COLUMNS:
+            problems.append(f"pairwise ground-truth column declared as feature: {gc}")
+    if problems:
+        raise AssertionError("LEAKAGE AUDIT FAILED: " + "; ".join(problems))
+    return True
+
+LEAKAGE_AUDIT_PASS = audit_leakage(set(master[0].keys()), set(pairs[0].keys()))
+
 # ---------------- evaluation ----------------
 test_queries = [cid for cid in IDS if split_of.get(cid) == "test"]
 judged_queries = [q for q in test_queries if relevant.get(q)]
@@ -222,6 +264,7 @@ def evaluate_strategy(name, rank_fn):
         retrieved = rank_fn(qid)
         hits = [c for c in retrieved if c in R]
         neg_hits = [c for c in retrieved if c in confirmed_neg.get(qid, set())]
+        unjudged_hits = [c for c in retrieved if c not in R and c not in confirmed_neg.get(qid, set())]
         prec = len(hits) / 10.0  # Precision@10: denominator is K=10 for every query (candidate pool > 10)
         rec = len(hits) / len(R)
         mrr = 0.0
@@ -230,7 +273,8 @@ def evaluate_strategy(name, rank_fn):
                 mrr = 1.0 / (i + 1); break
         per_query.append({"query_id": qid, "n_relevant": len(R), "retrieved": len(retrieved),
                           "hits@10": len(hits), "precision@10": prec, "recall@10": rec,
-                          "mrr": mrr, "confirmed_negative_retrieved": len(neg_hits)})
+                          "mrr": mrr, "confirmed_negative_retrieved": len(neg_hits),
+                          "unjudged_retrieved": len(unjudged_hits)})
     return per_query
 
 def bootstrap_ci(values, metric, n_boot=1000, seed=42):
@@ -260,6 +304,50 @@ def paired_bootstrap_diff(rows_a, rows_b, metric, n_boot=1000, seed=42):
     hi = means[int(0.975 * n_boot) - 1]
     return round(mean_diff, 4), round(lo, 4), round(hi, 4)
 
+query_cluster = {}
+for q in judged_queries:
+    camp = BY_ID[q]["ground_truth_campaign_id"]
+    query_cluster[q] = camp if camp else "Q:" + q
+
+def cluster_bootstrap_ci(rows, metric, n_boot=1000, seed=43):
+    """Campaign-level cluster bootstrap: all queries of a campaign are resampled together."""
+    groups = defaultdict(list)
+    for r in rows:
+        groups[query_cluster[r["query_id"]]].append(r[metric])
+    cluster_values = list(groups.values())
+    n_cl = len(cluster_values)
+    rng = random.Random(seed)
+    means = []
+    for _ in range(n_boot):
+        total_sum, total_n = 0.0, 0
+        for _ in range(n_cl):
+            vals = cluster_values[rng.randrange(n_cl)]
+            total_sum += sum(vals); total_n += len(vals)
+        means.append(total_sum / total_n)
+    means.sort()
+    return round(means[int(0.025 * n_boot)], 4), round(means[int(0.975 * n_boot) - 1], 4)
+
+def paired_cluster_bootstrap_diff(rows_a, rows_b, metric, n_boot=1000, seed=43):
+    assert [r["query_id"] for r in rows_a] == [r["query_id"] for r in rows_b]
+    groups = defaultdict(list)
+    for a, b in zip(rows_a, rows_b):
+        groups[query_cluster[a["query_id"]]].append(a[metric] - b[metric])
+    cluster_values = list(groups.values())
+    n_cl = len(cluster_values)
+    rng = random.Random(seed)
+    means = []
+    for _ in range(n_boot):
+        total_sum, total_n = 0.0, 0
+        for _ in range(n_cl):
+            vals = cluster_values[rng.randrange(n_cl)]
+            total_sum += sum(vals); total_n += len(vals)
+        means.append(total_sum / total_n)
+    means.sort()
+    mean_diff = sum(sum(v) for v in cluster_values) / sum(len(v) for v in cluster_values)
+    lo = means[int(0.025 * n_boot)]
+    hi = means[int(0.975 * n_boot) - 1]
+    return round(mean_diff, 4), round(lo, 4), round(hi, 4)
+
 all_summaries = []
 all_per_query = {}
 for name, fn in STRATEGIES.items():
@@ -270,21 +358,25 @@ for name, fn in STRATEGIES.items():
         vals = [r[metric] for r in per_query]
         mean = sum(vals) / len(vals)
         lo, hi = bootstrap_ci(per_query, metric)
+        clo, chi = cluster_bootstrap_ci(per_query, metric)
         summary[metric] = round(mean, 4)
         summary[metric + "_ci95"] = f"[{lo}, {hi}]"
+        summary[metric + "_cluster_ci95"] = f"[{clo}, {chi}]"
     summary["avg_confirmed_negative_retrieved"] = round(
         sum(r["confirmed_negative_retrieved"] for r in per_query) / len(per_query), 3)
+    summary["avg_unjudged_retrieved"] = round(
+        sum(r["unjudged_retrieved"] for r in per_query) / len(per_query), 3)
     all_summaries.append(summary)
     print(name, {k: v for k, v in summary.items() if k != "strategy"})
 
 with open(os.path.join(OUT, "retrieval_metrics_by_query.csv"), "w", newline="", encoding="utf-8") as f:
     w = csv.writer(f)
-    w.writerow(["strategy","query_id","n_relevant","retrieved","hits@10","precision@10","recall@10","mrr","confirmed_negative_retrieved"])
+    w.writerow(["strategy","query_id","n_relevant","retrieved","hits@10","precision@10","recall@10","mrr","confirmed_negative_retrieved","unjudged_retrieved"])
     for name, rows in all_per_query.items():
         for r in rows:
             w.writerow([name, r["query_id"], r["n_relevant"], r["retrieved"], r["hits@10"],
                         round(r["precision@10"], 4), round(r["recall@10"], 4), round(r["mrr"], 4),
-                        r["confirmed_negative_retrieved"]])
+                        r["confirmed_negative_retrieved"], r["unjudged_retrieved"]])
 
 # ---------------- paired bootstrap comparisons ----------------
 COMPARISONS = [
@@ -296,8 +388,10 @@ paired_results = []
 for a_name, b_name in COMPARISONS:
     for metric in ["precision@10", "recall@10", "mrr"]:
         md, lo, hi = paired_bootstrap_diff(all_per_query[a_name], all_per_query[b_name], metric)
+        cmd, clo, chi = paired_cluster_bootstrap_diff(all_per_query[a_name], all_per_query[b_name], metric)
         paired_results.append({"comparison": f"{a_name} - {b_name}", "metric": metric,
-                               "mean_delta": md, "ci95": f"[{lo}, {hi}]"})
+                               "mean_delta": md, "ci95": f"[{lo}, {hi}]",
+                               "cluster_ci95": f"[{clo}, {chi}]"})
         print("paired:", paired_results[-1])
 
 # ---------------- clustering ----------------
@@ -385,7 +479,11 @@ with open(os.path.join(OUT, "clustering_assignments.csv"), "w", newline="", enco
 def row_for(s):
     return (f"| {s['strategy']} | {s['precision@10']} {s['precision@10_ci95']} | "
             f"{s['recall@10']} {s['recall@10_ci95']} | {s['mrr']} {s['mrr_ci95']} | "
-            f"{s['avg_confirmed_negative_retrieved']} |")
+            f"{s['avg_confirmed_negative_retrieved']} | {s['avg_unjudged_retrieved']} |")
+
+cluster_table_md = "\n".join(
+    f"| {s['strategy']} | {s['precision@10_cluster_ci95']} | {s['recall@10_cluster_ci95']} | {s['mrr_cluster_ci95']} |"
+    for s in all_summaries)
 
 report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparison
 
@@ -402,8 +500,12 @@ report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparis
 - **Conditional evaluation caveat:** results are conditional on queries **known to have
   relevant candidates**. They do not measure behaviour on complaints with no known links;
   false-positive risk on unjudged pairs is unknown.
-- **Unjudged pairs:** excluded from relevance calculations and **never silently treated as
-  irrelevant**. Only the confirmed-negative labels above are treated as non-relevant.
+- **Unjudged pairs:** excluded from relevance judgments and never treated as confirmed irrelevant.
+  However, **Precision@10 is a conservative precision estimate under incomplete relevance
+  judgments**: unjudged items retrieved in the top-10 receive no relevance credit (they count in
+  the denominator but not the numerator), which biases precision downward. The average number of
+  unjudged items retrieved per query is reported per strategy below; confirmed-negative retrieval
+  is reported separately.
 - **Candidate pool:** all other complaints in the corpus (full-corpus retrieval; always > 10 candidates).
 - **Precision@10 definition:** hits divided by **10 for every query**, even when a strategy returns
   fewer than 10 candidates (short identifier lists are therefore penalised, not normalised away).
@@ -428,18 +530,23 @@ report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparis
   BM25, behaviour and communication full rankings; equal weight per signal, no fitted weights.
 
 ## 3. Results (test split; mean with bootstrap 95% CI, 1,000 resamples, seed 42)
-| Strategy | Precision@10 [95% CI] | Recall@10 [95% CI] | MRR [95% CI] | Avg confirmed-neg retrieved |
+| Strategy | Precision@10 [95% CI] | Recall@10 [95% CI] | MRR [95% CI] | Avg confirmed-neg retrieved | Avg unjudged retrieved |
 |---|---|---|---|---|
 {chr(10).join(row_for(s) for s in all_summaries)}
 
-Per-query metrics: `retrieval_metrics_by_query.csv`.
+### Campaign-cluster bootstrap 95% CIs (all queries of a campaign resampled together)
+| Strategy | Precision@10 cluster CI | Recall@10 cluster CI | MRR cluster CI |
+|---|---|---|---|
+{cluster_table_md}
+
+Per-query metrics: `retrieval_metrics_by_query.csv` (includes per-query unjudged retrieval counts).
 
 ## 3b. Paired bootstrap differences (per-query, seed 42)
 Paired per-query differences between strategies, bootstrapped over queries; a CI excluding 0
 indicates a statistically distinguishable difference on this benchmark.
-| Comparison (A - B) | Metric | Mean delta [95% CI] |
-|---|---|---|
-{chr(10).join(f"| {p['comparison']} | {p['metric']} | {p['mean_delta']} {p['ci95']} |" for p in paired_results)}
+| Comparison (A - B) | Metric | Mean delta [query-bootstrap 95% CI] | Cluster-bootstrap 95% CI |
+|---|---|---|---|
+{chr(10).join(f"| {p['comparison']} | {p['metric']} | {p['mean_delta']} {p['ci95']} | {p['cluster_ci95']} |" for p in paired_results)}
 
 ## 4. Spatiotemporal clustering
 DBSCAN with haversine distance on the {n} new complaints with cluster ground truth;
@@ -464,7 +571,7 @@ Assignments: `clustering_assignments.csv`.
 - Run from the repository root: `python3 evaluation/run_evaluation.py`.
 - Requirements: Python 3.10+, standard library only; no network or fitted models.
 - Fixed inputs: `LINKAGEX_SPLITS_V3.csv` (test split), master, pairwise and cluster CSVs.
-- Determinism: no fitted randomness; bootstrap uses seed 42 (1,000 resamples).
+- Determinism: no fitted randomness; query-level bootstrap uses seed 42 and campaign-cluster bootstrap uses seed 43 (1,000 resamples each).
 - Saved outputs: `EVALUATION_REPORT.md`, `retrieval_metrics_by_query.csv`,
   `clustering_assignments.csv` (committed alongside this script).
 
@@ -473,24 +580,33 @@ Assignments: `clustering_assignments.csv`.
   real-world investigative effectiveness.
 - Query metrics are **conditional on having positive annotations** ({len(judged_queries)} of
   {len(test_queries)} test complaints); behaviour on complaints with no known links is not measured.
+- Query-level bootstrap may underestimate uncertainty from campaign dependence; campaign-cluster
+  bootstrap CIs are reported alongside for comparison. Differences are described as statistically
+  distinguishable **on this benchmark**, not as general superiority.
 - New complaint narratives reuse donor templates; identifier values are synthetic.
 - Cluster ground truth covers new complaints only.
 
 ## 7. Key observations
-- With the standard Precision@10 denominator (hits/10 for every query), identifier-only retrieval
-  returns short candidate lists and scores **Precision@10 0.126**; the identifier→BM25 cascade
-  scores higher on **precision (0.144), recall (0.359) and MRR (0.519)**.
-- Paired bootstrap differences (cascade − identifier) are positive on all three metrics and their
-  95% CIs exclude 0: on this synthetic benchmark the cascade is statistically distinguishable as
-  better than identifier-only on precision, recall and MRR.
-- Adding behaviour/communication signals to the cascade, and RRF multi-signal fusion, both
-  **significantly underperform** the BM25 cascade (paired CIs exclude 0, negative direction).
+- With the standard Precision@10 denominator (hits/10), identifier-only retrieval scores
+  **Precision@10 0.126**; the identifier→BM25 cascade scores higher on **precision (0.144),
+  recall (0.359) and MRR (0.519)**.
+- Paired differences (cascade − identifier) are positive on all three metrics and their 95% CIs
+  exclude 0 under **both** the query-level and the campaign-cluster bootstrap: on this synthetic
+  benchmark the cascade is statistically distinguishable as better than identifier-only.
+- Adding behaviour/communication signals to the cascade underperforms the BM25 cascade on
+  query-level intervals, but the campaign-cluster intervals for **precision and recall include 0**;
+  only the MRR difference remains distinguishable under both schemes. RRF multi-signal fusion
+  underperforms the BM25 cascade on all metrics under **both** bootstrap schemes.
+- Precision@10 is a **conservative estimate under incomplete judgments**: BM25/behaviour/
+  communication retrieve ~9.5–9.8 unjudged items per top-10 on average and the cascades ~8.5,
+  while identifier-only retrieves only annotated positives. Confirmed-negative retrieval is
+  reported separately.
 - Communication-only retrieval is the weakest standalone signal.
 - Geo-only DBSCAN over-merges (pairwise precision 0.08 at recall 1.0); adding a 7-day window with
   standard min_samples semantics barely helps (precision 0.09). Proximity alone is insufficient
   to recover the designed clusters.
-- All findings remain conditional on the synthetic benchmark and on queries with positive
-  annotations; they do not establish real-world investigative effectiveness.
+- All findings remain conditional on the synthetic, deterministically annotated benchmark and on
+  queries with positive annotations; they do not establish real-world investigative effectiveness.
 """
 with open(os.path.join(OUT, "EVALUATION_REPORT.md"), "w", encoding="utf-8") as f:
     f.write(report)
