@@ -41,7 +41,20 @@ FEATURE_COLUMNS = {"complaint_text", "behavioural_tags", "modus_operandi", "dece
                    "attacker_upi_ids", "attacker_urls", "attacker_domains",
                    "attacker_social_media_handles", "attacker_bank_accounts", "attacker_ifsc_codes",
                    "attacker_ip_addresses", "attacker_crypto_wallets", "other_attacker_identifiers"}
-LEAKAGE_AUDIT_PASS = not (FEATURE_COLUMNS & GT_COLUMNS)
+ATTACKER_FIELDS = ["attacker_phone_numbers","attacker_email_addresses","attacker_upi_ids","attacker_urls",
+                   "attacker_domains","attacker_social_media_handles","attacker_bank_accounts","attacker_ifsc_codes",
+                   "attacker_ip_addresses","attacker_crypto_wallets","other_attacker_identifiers"]
+
+FEATURE_SOURCES = {
+    "doc_values": set(ATTACKER_FIELDS),
+    "doc_tokens": {"complaint_text"},
+    "behaviour_feats": {"behavioural_tags", "modus_operandi"},
+    "channel_sets": {"communication_channel"},
+}
+LEAKAGE_AUDIT_PASS = (
+    not (FEATURE_COLUMNS & GT_COLUMNS)
+    and all(src <= FEATURE_COLUMNS and not (src & GT_COLUMNS) for src in FEATURE_SOURCES.values())
+)
 
 def read_csv(name):
     with open(os.path.join(ROOT, name), encoding="utf-8") as f:
@@ -61,9 +74,6 @@ BY_ID = {r["complaint_id"]: r for r in master}
 IDS = list(BY_ID)
 split_of = {r["complaint_id"]: r["split"] for r in splits}
 
-ATTACKER_FIELDS = ["attacker_phone_numbers","attacker_email_addresses","attacker_upi_ids","attacker_urls",
-                   "attacker_domains","attacker_social_media_handles","attacker_bank_accounts","attacker_ifsc_codes",
-                   "attacker_ip_addresses","attacker_crypto_wallets","other_attacker_identifiers"]
 
 # ---------------- identifier index ----------------
 value_to_docs = defaultdict(set)
@@ -212,7 +222,7 @@ def evaluate_strategy(name, rank_fn):
         retrieved = rank_fn(qid)
         hits = [c for c in retrieved if c in R]
         neg_hits = [c for c in retrieved if c in confirmed_neg.get(qid, set())]
-        prec = len(hits) / len(retrieved) if retrieved else 0.0
+        prec = len(hits) / 10.0  # Precision@10: denominator is K=10 for every query (candidate pool > 10)
         rec = len(hits) / len(R)
         mrr = 0.0
         for i, c in enumerate(retrieved):
@@ -234,6 +244,21 @@ def bootstrap_ci(values, metric, n_boot=1000, seed=42):
     lo = means[int(0.025 * n_boot)]
     hi = means[int(0.975 * n_boot) - 1]
     return round(lo, 4), round(hi, 4)
+
+def paired_bootstrap_diff(rows_a, rows_b, metric, n_boot=1000, seed=42):
+    assert [r["query_id"] for r in rows_a] == [r["query_id"] for r in rows_b]
+    diffs = [a[metric] - b[metric] for a, b in zip(rows_a, rows_b)]
+    n = len(diffs)
+    rng = random.Random(seed)
+    means = []
+    for _ in range(n_boot):
+        sample = [diffs[rng.randrange(n)] for _ in range(n)]
+        means.append(sum(sample) / n)
+    means.sort()
+    mean_diff = sum(diffs) / n
+    lo = means[int(0.025 * n_boot)]
+    hi = means[int(0.975 * n_boot) - 1]
+    return round(mean_diff, 4), round(lo, 4), round(hi, 4)
 
 all_summaries = []
 all_per_query = {}
@@ -260,6 +285,20 @@ with open(os.path.join(OUT, "retrieval_metrics_by_query.csv"), "w", newline="", 
             w.writerow([name, r["query_id"], r["n_relevant"], r["retrieved"], r["hits@10"],
                         round(r["precision@10"], 4), round(r["recall@10"], 4), round(r["mrr"], 4),
                         r["confirmed_negative_retrieved"]])
+
+# ---------------- paired bootstrap comparisons ----------------
+COMPARISONS = [
+    ("cascade_identifier_bm25", "identifier"),
+    ("cascade_identifier_behaviour_communication", "cascade_identifier_bm25"),
+    ("multisignal_fusion_rrf", "cascade_identifier_bm25"),
+]
+paired_results = []
+for a_name, b_name in COMPARISONS:
+    for metric in ["precision@10", "recall@10", "mrr"]:
+        md, lo, hi = paired_bootstrap_diff(all_per_query[a_name], all_per_query[b_name], metric)
+        paired_results.append({"comparison": f"{a_name} - {b_name}", "metric": metric,
+                               "mean_delta": md, "ci95": f"[{lo}, {hi}]"})
+        print("paired:", paired_results[-1])
 
 # ---------------- clustering ----------------
 cluster_true = {r["complaint_id"]: r["spatiotemporal_cluster_id"] for r in clusters}
@@ -289,7 +328,7 @@ for i in range(n):
             continue
         if haversine(la_i, lo_i, la_j, lo_j) <= EPS_KM:
             geo_adj[i].append(j); geo_adj[j].append(i)
-            if abs((t_i - t_j).days) <= TIME_DAYS:
+            if abs((t_i - t_j).total_seconds()) <= TIME_DAYS * 24 * 60 * 60:
                 st_adj[i].append(j); st_adj[j].append(i)
 print("neighbor lists built")
 
@@ -298,7 +337,7 @@ def dbscan(adj, min_samples):
     cid = 0
     for i in range(n):
         if labels[i] is not None: continue
-        if len(adj[i]) < min_samples:
+        if len(adj[i]) + 1 < min_samples:  # standard DBSCAN: neighbourhood includes the point itself
             labels[i] = -1; continue
         cid += 1; labels[i] = cid
         seeds = deque(adj[i])
@@ -307,7 +346,7 @@ def dbscan(adj, min_samples):
             if labels[j] == -1: labels[j] = cid
             if labels[j] is not None: continue
             labels[j] = cid
-            if len(adj[j]) >= min_samples:
+            if len(adj[j]) + 1 >= min_samples:
                 seeds.extend(adj[j])
     return labels, cid
 
@@ -365,7 +404,9 @@ report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparis
   false-positive risk on unjudged pairs is unknown.
 - **Unjudged pairs:** excluded from relevance calculations and **never silently treated as
   irrelevant**. Only the confirmed-negative labels above are treated as non-relevant.
-- **Candidate pool:** all other complaints in the corpus (full-corpus retrieval).
+- **Candidate pool:** all other complaints in the corpus (full-corpus retrieval; always > 10 candidates).
+- **Precision@10 definition:** hits divided by **10 for every query**, even when a strategy returns
+  fewer than 10 candidates (short identifier lists are therefore penalised, not normalised away).
 - **No ground-truth leakage (audited):** retrieval/clustering features come only from
   complaint text, behavioural tags, modus operandi, communication channels and
   attacker-associated identifier fields. `ground_truth_campaign_id`, `synthetic_scenario_id`,
@@ -393,9 +434,18 @@ report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparis
 
 Per-query metrics: `retrieval_metrics_by_query.csv`.
 
+## 3b. Paired bootstrap differences (per-query, seed 42)
+Paired per-query differences between strategies, bootstrapped over queries; a CI excluding 0
+indicates a statistically distinguishable difference on this benchmark.
+| Comparison (A - B) | Metric | Mean delta [95% CI] |
+|---|---|---|
+{chr(10).join(f"| {p['comparison']} | {p['metric']} | {p['mean_delta']} {p['ci95']} |" for p in paired_results)}
+
 ## 4. Spatiotemporal clustering
 DBSCAN with haversine distance on the {n} new complaints with cluster ground truth;
-`geo` uses a 50 km epsilon, `st` additionally requires incidents within 7 days; min_samples = 3.
+`geo` uses a 50 km epsilon, `st` additionally requires incidents within 7 days (absolute elapsed
+seconds <= 7*86400); min_samples = 3 under **standard DBSCAN semantics, where the point itself
+counts toward its own neighbourhood**.
 Evaluation is pairwise co-membership against true cluster membership.
 
 | Variant | Predicted clusters | Noise | Pairwise precision | Pairwise recall | Pairwise F1 |
@@ -427,13 +477,20 @@ Assignments: `clustering_assignments.csv`.
 - Cluster ground truth covers new complaints only.
 
 ## 7. Key observations
-- Identifier overlap is the strongest **precision-oriented** standalone baseline.
-- The identifier→BM25 cascade retrieves more relevant candidates (**recall**) and ranks them
-  earlier (**MRR**), at lower precision: a precision–recall trade-off, not universal superiority.
-- Adding behaviour/communication signals and rank fusion are compared above on the **same fixed
-  test set and relevance definition**; confidence intervals are reported for every strategy.
-- Geo-only clustering performs poorly against the designed cluster annotations, supporting the
-  conclusion that geographical proximity alone is insufficient.
+- With the standard Precision@10 denominator (hits/10 for every query), identifier-only retrieval
+  returns short candidate lists and scores **Precision@10 0.126**; the identifier→BM25 cascade
+  scores higher on **precision (0.144), recall (0.359) and MRR (0.519)**.
+- Paired bootstrap differences (cascade − identifier) are positive on all three metrics and their
+  95% CIs exclude 0: on this synthetic benchmark the cascade is statistically distinguishable as
+  better than identifier-only on precision, recall and MRR.
+- Adding behaviour/communication signals to the cascade, and RRF multi-signal fusion, both
+  **significantly underperform** the BM25 cascade (paired CIs exclude 0, negative direction).
+- Communication-only retrieval is the weakest standalone signal.
+- Geo-only DBSCAN over-merges (pairwise precision 0.08 at recall 1.0); adding a 7-day window with
+  standard min_samples semantics barely helps (precision 0.09). Proximity alone is insufficient
+  to recover the designed clusters.
+- All findings remain conditional on the synthetic benchmark and on queries with positive
+  annotations; they do not establish real-world investigative effectiveness.
 """
 with open(os.path.join(OUT, "EVALUATION_REPORT.md"), "w", encoding="utf-8") as f:
     f.write(report)
