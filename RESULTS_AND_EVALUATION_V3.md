@@ -60,7 +60,7 @@ Per-query values, including unjudged retrieval counts, are preserved in `evaluat
 
 ### 2.2 Campaign-cluster bootstrap intervals
 
-Campaign-cluster intervals resample all queries belonging to a campaign together. They provide a complementary uncertainty estimate for campaign dependence; they do not convert the synthetic results into real-world evidence.
+Campaign-cluster bootstrap resampling preserves the grouping of queries belonging to the same campaign. It uses **168 groups: 125 campaign groups and 43 singleton query groups**; queries without a campaign ID are treated as individual singleton groups. This provides a complementary uncertainty estimate under campaign dependence; it does not convert the synthetic results into real-world evidence.
 
 | Strategy | Precision@10 cluster CI | Recall@10 cluster CI | MRR cluster CI |
 |---|---|---|---|
@@ -99,7 +99,7 @@ Evaluation is pairwise co-membership against the designed spatiotemporal annotat
 | Geo DBSCAN (50 km) | 43 | 0 | 0.079 | 1.0 | 0.1465 |
 | ST-DBSCAN (50 km + 7 days) | 71 | 2 | 0.0914 | 0.9955 | 0.1674 |
 
-Geo-only clustering over-merges: it achieves recall 1.0 with precision 0.079. Adding the seven-day window produces only a small precision improvement (0.0914). Geographical and temporal proximity alone are therefore insufficient to recover the designed investigative groupings. Predicted proximity clusters are **not equivalent to campaign or investigative relationship clusters**.
+Adding the seven-day temporal constraint produces a modest improvement in pairwise precision, from 0.0790 to 0.0914, while recall decreases slightly from 1.0000 to 0.9955. Both approaches exhibit substantial over-merging, indicating that geographical and temporal proximity alone are insufficient to reproduce the designed spatiotemporal groupings. Predicted proximity clusters are **not equivalent to campaign or investigative relationship clusters**.
 
 ## 4. Interpretation
 
