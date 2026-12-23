@@ -25,14 +25,20 @@
 - **Candidate pool:** all other complaints in the corpus (full-corpus retrieval; always > 10 candidates).
 - **Precision@10 definition:** hits divided by **10 for every query**, even when a strategy returns
   fewer than 10 candidates (short identifier lists are therefore penalised, not normalised away).
-- **No ground-truth leakage (audited):** retrieval/clustering features come only from
-  complaint text, behavioural tags, modus operandi, communication channels and
-  attacker-associated identifier fields. Ground-truth and annotation fields are **excluded from
-  retrieval and clustering features**; they are used for relevance evaluation, clustering
-  evaluation, and campaign-grouped uncertainty estimation. The executable audit checks the
-  complete master schema policy, feature construction, actual feature-function usage, and each
-  strategy's detected versus declared feature sources, and includes a **negative self-test** that
-  deliberately introduces undeclared features to prove the audit fails on them:
+- **No ground-truth leakage (audited):** retrieval features come only from complaint text,
+  behavioural tags, modus operandi, communication channels and attacker-associated identifier
+  fields. Clustering features are constructed by `build_clustering_points` from
+  `incident_latitude`, `incident_longitude` and `incident_start_timestamp`; the cluster annotation
+  file selects the evaluation cohort and supplies evaluation labels only. Ground-truth and
+  annotation fields are **excluded from retrieval and clustering features**; they are used for
+  relevance evaluation, clustering evaluation, and campaign-grouped uncertainty estimation. The
+  executable audit checks the complete master and pairwise schema policies (including all 21
+  pairwise columns), retrieval and clustering feature construction, actual feature-function usage,
+  and each strategy's detected versus declared feature sources in both directions. The
+  **negative self-test runs the complete audit** against an unclassified master column, an
+  annotation access in retrieval or clustering feature construction, an undeclared source
+  injected into the identifier strategy call graph, a declared-but-unused strategy source, and
+  invalid pairwise schemas:
   **PASS**.
 
 ## 2. Strategy implementations (deterministic, no fitted weights)
@@ -95,7 +101,9 @@ indicates a statistically distinguishable difference **on this benchmark**.
 DBSCAN with haversine distance on the 3980 new complaints with cluster ground truth;
 `geo` uses a 50 km epsilon, `st` additionally requires incidents within 7 days (absolute elapsed
 seconds <= 7*86400); min_samples = 3 under **standard DBSCAN semantics, where the point itself
-counts toward its own neighbourhood**.
+counts toward its own neighbourhood**. `build_clustering_points` reads only the permitted
+coordinate and timestamp fields; `spatiotemporal_cluster_id` is used after clustering for
+evaluation, not as a clustering feature.
 Evaluation is pairwise co-membership against true cluster membership.
 
 | Variant | Predicted clusters | Noise | Pairwise precision | Pairwise recall | Pairwise F1 |
