@@ -10,16 +10,21 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+from matplotlib.ticker import MaxNLocator
 
+
+PAPER_WIDTH_IN = 6.5
+BODY_FONT_SIZE = 8
+TITLE_FONT_SIZE = 11
 
 STRATEGY_LABELS = {
     "identifier": "Identifier",
     "bm25": "BM25",
     "behaviour": "Behaviour",
     "communication": "Communication",
-    "cascade_identifier_bm25": "Identifier→\nBM25",
-    "cascade_identifier_behaviour_communication": "Identifier→\nBehaviour+Comm.",
-    "multisignal_fusion_rrf": "Multi-signal\nRRF",
+    "cascade_identifier_bm25": "Identifier→BM25",
+    "cascade_identifier_behaviour_communication": "Identifier→Behaviour+Comm.",
+    "multisignal_fusion_rrf": "Multi-signal RRF",
 }
 METRIC_COLUMNS = [
     ("Precision@10 [95% CI]", "Precision@10"),
@@ -86,12 +91,12 @@ def load_frozen_results(report_path):
 
 def _save(fig, output_path):
     output_path = Path(output_path)
-    fig.savefig(output_path, dpi=200, bbox_inches="tight", facecolor="white")
+    fig.savefig(output_path, dpi=200, facecolor="white")
     plt.close(fig)
     return output_path
 
 
-def _box(ax, x, y, width, height, text, facecolor="#eaf2f8"):
+def _box(ax, x, y, width, height, text, facecolor="#eaf2f8", fontsize=BODY_FONT_SIZE):
     patch = FancyBboxPatch(
         (x, y),
         width,
@@ -102,7 +107,7 @@ def _box(ax, x, y, width, height, text, facecolor="#eaf2f8"):
         facecolor=facecolor,
     )
     ax.add_patch(patch)
-    ax.text(x + width / 2, y + height / 2, text, ha="center", va="center", fontsize=9)
+    ax.text(x + width / 2, y + height / 2, text, ha="center", va="center", fontsize=fontsize)
 
 
 def _arrow(ax, start, end):
@@ -110,28 +115,37 @@ def _arrow(ax, start, end):
 
 
 def figure_provenance(output_path):
-    fig, ax = plt.subplots(figsize=(13, 3.2))
+    fig = plt.figure(figsize=(PAPER_WIDTH_IN, 4.2))
+    ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.axis("off")
     boxes = [
-        (0.01, "Baseline dataset\n1,020 complaints"),
-        (0.21, "AI-assisted design\ntransformation rules"),
-        (0.41, "Deterministic code\nrecords + assigned labels"),
-        (0.61, "Final synthetic dataset\n5,000 complaints"),
-        (0.81, "Deterministic validation\n28 checks passed"),
+        (0.19, 0.80, "Baseline dataset\n1,020 complaints"),
+        (0.19, 0.64, "AI-assisted design\ntransformation rules"),
+        (0.19, 0.48, "Deterministic code\nrecords + assigned labels"),
+        (0.19, 0.32, "Final synthetic dataset\n5,000 complaints"),
+        (0.19, 0.16, "Deterministic validation\n28 checks passed"),
     ]
-    for x, text in boxes:
-        _box(ax, x, 0.38, 0.16, 0.28, text)
-    for index in range(len(boxes) - 1):
-        _arrow(ax, (boxes[index][0] + 0.16, 0.52), (boxes[index + 1][0], 0.52))
-    ax.text(0.5, 0.18, "Simplified schematic: AI-assisted design rules → deterministic record generation and label assignment; see methodology for full disclosure.", ha="center", fontsize=9)
-    ax.set_title("Dataset construction and validation", fontsize=14, pad=12)
+    for x, y, text in boxes:
+        _box(ax, x, y, 0.62, 0.10, text, fontsize=9)
+    for (_, y, _), (_, next_y, _) in zip(boxes, boxes[1:]):
+        _arrow(ax, (0.5, y), (0.5, next_y + 0.10))
+    fig.suptitle("Dataset construction and validation", fontsize=TITLE_FONT_SIZE, y=0.97)
+    fig.text(
+        0.5,
+        0.045,
+        "AI-assisted design rules → deterministic record generation and label assignment.\nSee the methodology for full provenance disclosure.",
+        ha="center",
+        va="center",
+        fontsize=BODY_FONT_SIZE,
+    )
     return _save(fig, output_path)
 
 
 def figure_protocol(output_path):
-    fig, ax = plt.subplots(figsize=(13, 4.2))
+    fig = plt.figure(figsize=(PAPER_WIDTH_IN, 4.8))
+    ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.axis("off")
@@ -142,41 +156,61 @@ def figure_protocol(output_path):
         (0.77, "Benchmark-specific\nclaims"),
     ]
     for x, text in boxes:
-        _box(ax, x, 0.62, 0.18, 0.22, text, "#eaf2f8")
+        _box(ax, x, 0.68, 0.20, 0.14, text)
     for index in range(len(boxes) - 1):
-        _arrow(ax, (boxes[index][0] + 0.18, 0.73), (boxes[index + 1][0], 0.73))
+        _arrow(ax, (boxes[index][0] + 0.20, 0.75), (boxes[index + 1][0], 0.75))
     concepts = [
-        (0.08, "Identifier association\n(evaluated)", "#e8f6e9"),
-        (0.39, "Designed relationship\n(evaluated)", "#e8f6e9"),
-        (0.70, "Investigative conclusion\n(not established)", "#fdeaea"),
+        (0.04, "Identifier association\n(evaluated)", "#e8f6e9"),
+        (0.36, "Designed relationship\n(evaluated)", "#e8f6e9"),
+        (0.68, "Investigative conclusion\n(not established)", "#fdeaea"),
     ]
     for x, text, color in concepts:
-        _box(ax, x, 0.18, 0.22, 0.22, text, color)
-    ax.text(0.5, 0.05, "Ground-truth fields are evaluation resources, never model features.", ha="center", fontsize=9)
-    ax.set_title("Evaluation and interpretation boundaries", fontsize=14, pad=12)
+        _box(ax, x, 0.34, 0.28, 0.16, text, color)
+    fig.suptitle("Evaluation and interpretation boundaries", fontsize=TITLE_FONT_SIZE, y=0.95)
+    fig.text(
+        0.5,
+        0.10,
+        "Ground-truth fields are evaluation resources, never model features.\nIdentifier association and designed relationship are evaluated; investigative conclusions are not established.",
+        ha="center",
+        va="center",
+        fontsize=BODY_FONT_SIZE,
+    )
     return _save(fig, output_path)
 
 
 def figure_retrieval(results, output_path):
     rows = results["retrieval"]
     labels = [STRATEGY_LABELS[row["Strategy"]] for row in rows]
-    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
-    x = np.arange(len(rows))
-    for ax, (column, title) in zip(axes, METRIC_COLUMNS):
+    fig, axes = plt.subplots(3, 1, figsize=(PAPER_WIDTH_IN, 8.0), sharey=True)
+    y = np.arange(len(rows))
+    for index, (ax, (column, title)) in enumerate(zip(axes, METRIC_COLUMNS)):
         values = [_mean_interval(row[column]) for row in rows]
         means = np.array([value[0] for value in values])
         lows = np.array([value[1] for value in values])
         highs = np.array([value[2] for value in values])
-        ax.bar(x, means, yerr=np.vstack([means - lows, highs - means]), capsize=3, color="#4c78a8")
-        ax.set_xticks(x, labels, rotation=35, ha="right")
-        ax.set_title(title)
-        ax.set_ylim(0, max(highs) * 1.2)
-        ax.grid(axis="y", alpha=0.2)
-        for rect, mean in zip(ax.patches, means):
-            ax.text(rect.get_x() + rect.get_width() / 2, rect.get_height() + 0.008, f"{mean:.3f}", ha="center", fontsize=7)
-    fig.suptitle("Retrieval performance — final synthetic dataset", fontsize=15)
-    fig.text(0.5, 0.01, "Mean with query-bootstrap 95% CI; 643 evaluated queries. Synthetic benchmark.", ha="center", fontsize=9)
-    fig.tight_layout(rect=[0, 0.05, 1, 0.92])
+        ax.barh(y, means, xerr=np.vstack([means - lows, highs - means]), capsize=3, color="#4c78a8")
+        ax.set_xlim(0, max(highs) * 1.35)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=6, prune="upper"))
+        ax.set_ylim(len(rows) - 0.5, -0.5)
+        ax.set_title(title, fontsize=10)
+        ax.tick_params(axis="both", labelsize=BODY_FONT_SIZE)
+        ax.grid(axis="x", alpha=0.2)
+        if index == 0:
+            ax.set_yticks(y, labels)
+        else:
+            ax.tick_params(axis="y", labelleft=False)
+        for ypos, mean, high in zip(y, means, highs):
+            ax.text(high + max(highs) * 0.025, ypos, f"{mean:.3f}", va="center", fontsize=BODY_FONT_SIZE)
+    axes[-1].set_xlabel("Mean score", fontsize=9)
+    fig.suptitle("Retrieval performance — final synthetic dataset", fontsize=TITLE_FONT_SIZE, y=0.99)
+    fig.text(
+        0.5,
+        0.025,
+        "Mean with query-bootstrap 95% CI; 643 evaluated queries. Synthetic benchmark.",
+        ha="center",
+        fontsize=BODY_FONT_SIZE,
+    )
+    fig.tight_layout(rect=[0, 0.06, 0.94, 0.95], h_pad=2.5)
     return _save(fig, output_path)
 
 
@@ -187,7 +221,7 @@ def figure_paired(results, output_path):
         for row in rows
     ]
     y = np.arange(len(rows))
-    fig, ax = plt.subplots(figsize=(11, 7))
+    fig, ax = plt.subplots(figsize=(PAPER_WIDTH_IN, 7.5))
     all_values = []
     for index, row in enumerate(rows):
         mean, query_low, query_high = _mean_interval(row["Mean delta [query-bootstrap 95% CI]"])
@@ -200,15 +234,23 @@ def figure_paired(results, output_path):
     ax.axvline(0, color="#555555", linewidth=1, linestyle="--")
     ax.set_yticks(y, labels)
     ax.invert_yaxis()
-    ax.set_xlabel("Mean difference (A − B) with 95% intervals")
-    ax.set_xlim(min(all_values) - 0.02, max(all_values) + 0.02)
+    ax.set_xlabel("Mean difference (A − B) with 95% intervals", fontsize=9)
+    ax.set_xlim(min(all_values) - 0.03, max(all_values) + 0.03)
     ax.grid(axis="x", alpha=0.2)
+    ax.tick_params(axis="both", labelsize=BODY_FONT_SIZE)
     ax.plot([], [], color="#4c78a8", marker="o", label="Query bootstrap")
     ax.plot([], [], color="#f58518", marker="s", label="Campaign-cluster bootstrap")
-    ax.legend(loc="lower right")
-    ax.set_title("Paired strategy differences — final synthetic dataset", fontsize=14)
-    fig.text(0.5, 0.01, "Intervals excluding zero indicate a distinguishable difference on this synthetic benchmark.", ha="center", fontsize=9)
-    fig.tight_layout(rect=[0, 0.04, 1, 1])
+    ax.legend(loc="lower right", fontsize=BODY_FONT_SIZE)
+    ax.set_title("Paired strategy differences — final synthetic dataset", fontsize=TITLE_FONT_SIZE)
+    fig.text(
+        0.5,
+        0.025,
+        "Intervals excluding zero indicate a distinguishable difference\non this synthetic benchmark.",
+        ha="center",
+        va="center",
+        fontsize=BODY_FONT_SIZE,
+    )
+    fig.tight_layout(rect=[0, 0.08, 0.94, 0.96])
     return _save(fig, output_path)
 
 
@@ -218,20 +260,28 @@ def figure_clustering(results, output_path):
     metrics = ["Pairwise precision", "Pairwise recall", "Pairwise F1"]
     x = np.arange(len(rows))
     width = 0.25
-    fig, ax = plt.subplots(figsize=(9, 5))
+    fig, ax = plt.subplots(figsize=(PAPER_WIDTH_IN, 4.8))
     for index, metric in enumerate(metrics):
         values = [float(row[metric]) for row in rows]
         bars = ax.bar(x + (index - 1) * width, values, width, label=metric)
         for bar, value in zip(bars, values):
-            ax.text(bar.get_x() + bar.get_width() / 2, value + 0.02, f"{value:.4f}", ha="center", fontsize=8)
+            ax.text(bar.get_x() + bar.get_width() / 2, value + 0.02, f"{value:.4f}", ha="center", fontsize=BODY_FONT_SIZE)
     ax.set_xticks(x, labels)
-    ax.set_ylim(0, 1.18)
-    ax.set_ylabel("Score")
+    ax.set_ylim(0, 1.22)
+    ax.set_ylabel("Score", fontsize=9)
     ax.grid(axis="y", alpha=0.2)
-    ax.legend()
-    ax.set_title("Spatiotemporal clustering — 3,980-record frozen evaluation cohort", fontsize=14)
-    fig.text(0.5, 0.01, "Frozen evaluation cohort: 3,980 records. Pairwise co-membership; proximity clusters are not campaign clusters.", ha="center", fontsize=9)
-    fig.tight_layout(rect=[0, 0.05, 1, 1])
+    ax.tick_params(axis="both", labelsize=BODY_FONT_SIZE)
+    ax.legend(fontsize=BODY_FONT_SIZE, loc="upper center", ncols=3)
+    ax.set_title("Spatiotemporal clustering\n3,980-record frozen evaluation cohort", fontsize=10)
+    fig.text(
+        0.5,
+        0.035,
+        "Frozen evaluation cohort: 3,980 records. Pairwise co-membership.\nProximity clusters are not campaign clusters.",
+        ha="center",
+        va="center",
+        fontsize=BODY_FONT_SIZE,
+    )
+    fig.tight_layout(rect=[0, 0.12, 1, 1])
     return _save(fig, output_path)
 
 
@@ -240,18 +290,28 @@ def figure_unjudged(results, output_path):
     labels = [STRATEGY_LABELS[row["Strategy"]] for row in rows]
     unjudged = [float(row["Avg unjudged retrieved"]) for row in rows]
     designated = [float(row["Avg confirmed-neg retrieved"]) for row in rows]
-    x = np.arange(len(rows))
-    width = 0.35
-    fig, ax = plt.subplots(figsize=(12, 5))
-    ax.bar(x - width / 2, unjudged, width, label="Unjudged retrieved", color="#f58518")
-    ax.bar(x + width / 2, designated, width, label="Designated non-relevant retrieved", color="#4c78a8")
-    ax.set_xticks(x, labels, rotation=35, ha="right")
-    ax.set_ylabel("Average items per query")
-    ax.grid(axis="y", alpha=0.2)
-    ax.legend()
-    ax.set_title("Retrieved items under incomplete pairwise annotation", fontsize=14)
-    fig.text(0.5, 0.01, "Unjudged items are not confirmed negatives; fixed-denominator Precision@10 gives them no relevance credit.", ha="center", fontsize=9)
-    fig.tight_layout(rect=[0, 0.05, 1, 1])
+    y = np.arange(len(rows))
+    height = 0.35
+    fig, ax = plt.subplots(figsize=(PAPER_WIDTH_IN, 5.5))
+    ax.barh(y - height / 2, unjudged, height, label="Unjudged retrieved", color="#f58518")
+    ax.barh(y + height / 2, designated, height, label="Designated non-relevant", color="#4c78a8")
+    ax.set_yticks(y, labels)
+    ax.set_ylim(len(rows) - 0.5, -0.5)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=6, prune="upper"))
+    ax.set_xlabel("Average items per query", fontsize=9)
+    ax.grid(axis="x", alpha=0.2)
+    ax.tick_params(axis="both", labelsize=BODY_FONT_SIZE)
+    ax.legend(fontsize=BODY_FONT_SIZE, loc="upper right")
+    ax.set_title("Retrieved items under incomplete pairwise annotation", fontsize=TITLE_FONT_SIZE)
+    fig.text(
+        0.5,
+        0.035,
+        "Unjudged items are not confirmed negatives; fixed-denominator Precision@10\ngives them no relevance credit.",
+        ha="center",
+        va="center",
+        fontsize=BODY_FONT_SIZE,
+    )
+    fig.tight_layout(rect=[0, 0.12, 0.94, 0.95])
     return _save(fig, output_path)
 
 

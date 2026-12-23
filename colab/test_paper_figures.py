@@ -55,6 +55,49 @@ class PaperFigureTests(unittest.TestCase):
                 self.assertGreater(width, 500)
                 self.assertGreater(height, 300)
 
+    def test_paper_width_and_minimum_font_size(self):
+        results = figures.load_frozen_results(ROOT / "evaluation/EVALUATION_REPORT.md")
+        captured = {}
+        original_save = figures._save
+
+        def capture(fig, output_path):
+            captured[Path(output_path).name] = fig
+            return Path(output_path)
+
+        figures._save = capture
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                figures.generate_all(results, directory)
+        finally:
+            figures._save = original_save
+
+        self.assertEqual(len(captured), 6)
+        for name, fig in captured.items():
+            self.assertEqual(fig.get_size_inches()[0], figures.PAPER_WIDTH_IN, name)
+            for text in fig.findobj(match=lambda artist: artist.__class__.__name__ == "Text"):
+                if text.get_visible() and text.get_text().strip():
+                    self.assertGreaterEqual(
+                        text.get_fontsize(),
+                        figures.BODY_FONT_SIZE,
+                        (name, text.get_text()),
+                    )
+            figures.plt.close(fig)
+
+    def test_main_and_supplementary_captions(self):
+        readme = (ROOT / "figures/README.md").read_text(encoding="utf-8")
+        notebook = (ROOT / "colab/LinkageX_Paper_Diagrams.ipynb").read_text(encoding="utf-8")
+        self.assertIn("## Main paper", readme)
+        self.assertIn("## Supplementary", readme)
+        self.assertIn("highest mean Precision@10", readme)
+        self.assertIn("confidence intervals excluding zero under both", readme)
+        for filename in ("figure_05_clustering.png", "figure_06_unjudged.png"):
+            line = next(line for line in readme.splitlines() if filename in line)
+            self.assertIn("Supplementary", line)
+        self.assertIn("Supplementary Figure 5", notebook)
+        self.assertIn("Supplementary Figure 6", notebook)
+        self.assertIn("highest mean Precision@10", notebook)
+        self.assertIn("confidence intervals excluding zero under both", notebook)
+
 
 if __name__ == "__main__":
     unittest.main()
