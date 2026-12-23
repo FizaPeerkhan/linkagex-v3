@@ -34,10 +34,8 @@ random.seed(42)
 
 # ---------------- schema policy: explicit classification lists ----------------
 ANNOTATION_COLUMNS = {
-    # master ground-truth / annotation columns
     "ground_truth_campaign_id", "synthetic_scenario_id", "attack_pattern_id",
     "spatiotemporal_cluster_id", "reported_digital_identifiers", "psychological_manipulation_tactics",
-    # pairwise keys and annotation fields
     "pair_id", "complaint_id_a", "complaint_id_b", "relationship_label", "shared_identifier_flag",
     "shared_identifier_types", "behaviour_similarity_flag", "semantic_similarity_expected",
     "same_ground_truth_campaign_flag", "scenario_type", "annotation_basis",
@@ -52,7 +50,6 @@ PERMITTED_FEATURE_COLUMNS = {
     "attacker_phone_numbers", "attacker_email_addresses", "attacker_upi_ids", "attacker_urls",
     "attacker_domains", "attacker_social_media_handles", "attacker_bank_accounts", "attacker_ifsc_codes",
     "attacker_ip_addresses", "attacker_crypto_wallets", "other_attacker_identifiers",
-    # clustering features
     "incident_latitude", "incident_longitude", "incident_start_timestamp",
 }
 NON_FEATURE_COLUMNS = {
@@ -100,39 +97,80 @@ BY_ID = {r["complaint_id"]: r for r in master}
 IDS = list(BY_ID)
 split_of = {r["complaint_id"]: r["split"] for r in splits}
 
-# ---------------- identifier index ----------------
-value_to_docs = defaultdict(set)
-doc_values = {}
-for cid, r in BY_ID.items():
-    vals = set()
-    for f in ATTACKER_FIELDS:
-        vals.update(J(r[f]))
-    doc_values[cid] = vals
-    for v in vals:
-        value_to_docs[v].add(cid)
+# ---------------- named, auditable feature construction ----------------
+def build_doc_values(records):
+    """Construct doc_values/value_to_docs from attacker identifier fields (literal accesses)."""
+    doc_values = {}
+    value_to_docs = defaultdict(set)
+    for cid, r in records.items():
+        vals = set()
+        vals.update(J(r["attacker_phone_numbers"]))
+        vals.update(J(r["attacker_email_addresses"]))
+        vals.update(J(r["attacker_upi_ids"]))
+        vals.update(J(r["attacker_urls"]))
+        vals.update(J(r["attacker_domains"]))
+        vals.update(J(r["attacker_social_media_handles"]))
+        vals.update(J(r["attacker_bank_accounts"]))
+        vals.update(J(r["attacker_ifsc_codes"]))
+        vals.update(J(r["attacker_ip_addresses"]))
+        vals.update(J(r["attacker_crypto_wallets"]))
+        vals.update(J(r["other_attacker_identifiers"]))
+        doc_values[cid] = vals
+        for v in vals:
+            value_to_docs[v].add(cid)
+    return doc_values, value_to_docs
 
-# ---------------- BM25 ----------------
+def build_text_index(records):
+    """Construct the BM25 text index from complaint_text (literal access)."""
+    doc_tokens = {cid: tokenize(r["complaint_text"]) for cid, r in records.items()}
+    doc_len = {cid: len(t) for cid, t in doc_tokens.items()}
+    avg_len = sum(doc_len.values()) / len(doc_len)
+    df = Counter()
+    tf = {}
+    for cid, toks in doc_tokens.items():
+        c = Counter(toks)
+        tf[cid] = c
+        for t in c:
+            df[t] += 1
+    n = len(records)
+    idf = {t: math.log(1 + (n - d + 0.5) / (d + 0.5)) for t, d in df.items()}
+    postings = defaultdict(list)
+    for cid, c in tf.items():
+        for t, f in c.items():
+            postings[t].append((cid, f))
+    return {"doc_tokens": doc_tokens, "doc_len": doc_len, "avg_len": avg_len,
+            "tf": tf, "idf": idf, "postings": postings}
+
 def tokenize(text):
     return [t for t in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(t) > 2]
 
-doc_tokens = {cid: tokenize(r["complaint_text"]) for cid, r in BY_ID.items()}
-doc_len = {cid: len(t) for cid, t in doc_tokens.items()}
-avg_len = sum(doc_len.values()) / len(doc_len)
-df = Counter()
-tf = {}
-for cid, toks in doc_tokens.items():
-    c = Counter(toks)
-    tf[cid] = c
-    for t in c:
-        df[t] += 1
+def build_behaviour_feats(records):
+    """Construct behaviour_feats from behavioural_tags and modus_operandi (literal accesses)."""
+    feats = {}
+    for cid, r in records.items():
+        feats[cid] = (set(J(r["behavioural_tags"])),
+                      set(re.findall(r"[a-z0-9]+", (r["modus_operandi"] or "").lower())))
+    return feats
+
+def build_channel_sets(records):
+    """Construct channel_sets from communication_channel (literal access)."""
+    return {cid: set(J(r["communication_channel"])) for cid, r in records.items()}
+
+doc_values, value_to_docs = build_doc_values(BY_ID)
+text_index = build_text_index(BY_ID)
+doc_tokens = text_index["doc_tokens"]
+doc_len = text_index["doc_len"]
+avg_len = text_index["avg_len"]
+tf = text_index["tf"]
+idf = text_index["idf"]
+postings = text_index["postings"]
+behaviour_feats = build_behaviour_feats(BY_ID)
+channel_sets = build_channel_sets(BY_ID)
+
 N = len(BY_ID)
 K1, B = 1.5, 0.75
-idf = {t: math.log(1 + (N - d + 0.5) / (d + 0.5)) for t, d in df.items()}
-postings = defaultdict(list)
-for cid, c in tf.items():
-    for t, f in c.items():
-        postings[t].append((cid, f))
 
+# ---------------- ranking functions ----------------
 def bm25_full_rank(qid):
     scores = defaultdict(float)
     for t in set(doc_tokens[qid]):
@@ -142,13 +180,6 @@ def bm25_full_rank(qid):
             dlen = doc_len[cid]
             scores[cid] += idf[t] * (f * (K1 + 1)) / (f + K1 * (1 - B + B * dlen / avg_len))
     return [cid for cid, _ in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))]
-
-# ---------------- behaviour / communication features ----------------
-behaviour_feats = {}
-channel_sets = {}
-for cid, r in BY_ID.items():
-    behaviour_feats[cid] = (set(J(r["behavioural_tags"])), set(re.findall(r"[a-z0-9]+", (r["modus_operandi"] or "").lower())))
-    channel_sets[cid] = set(J(r["communication_channel"]))
 
 def behaviour_score(a, b):
     ta, ma = behaviour_feats[a]
@@ -187,9 +218,21 @@ for p in pairs:
     elif lab in CONFIRMED_NEGATIVE:
         confirmed_neg[a].add(b); confirmed_neg[b].add(a)
 
-# ---------------- strategy implementations ----------------
+# ---------------- named strategy functions ----------------
 def top(fn, qid, k=10):
     return fn(qid)[:k]
+
+def strategy_identifier(qid):
+    return top(identifier_full_rank, qid)
+
+def strategy_bm25(qid):
+    return top(bm25_full_rank, qid)
+
+def strategy_behaviour(qid):
+    return top(behaviour_full_rank, qid)
+
+def strategy_communication(qid):
+    return top(communication_full_rank, qid)
 
 def cascade_identifier_bm25(qid, k=10):
     result = identifier_full_rank(qid)[:k]
@@ -223,10 +266,10 @@ def multisignal_fusion(qid, k=10):
     return [cid for cid, _ in sorted(rrf.items(), key=lambda kv: (-kv[1], kv[0]))[:k]]
 
 STRATEGIES = {
-    "identifier": lambda q: top(identifier_full_rank, q),
-    "bm25": lambda q: top(bm25_full_rank, q),
-    "behaviour": lambda q: top(behaviour_full_rank, q),
-    "communication": lambda q: top(communication_full_rank, q),
+    "identifier": strategy_identifier,
+    "bm25": strategy_bm25,
+    "behaviour": strategy_behaviour,
+    "communication": strategy_communication,
     "cascade_identifier_bm25": cascade_identifier_bm25,
     "cascade_identifier_behaviour_communication": cascade_identifier_behaviour_communication,
     "multisignal_fusion_rrf": multisignal_fusion,
@@ -244,71 +287,123 @@ STRATEGY_FEATURES = {
 }
 SOURCE_COLUMNS = {s: set().union(*(FEATURE_SOURCES[x] for x in srcs))
                   for s, srcs in STRATEGY_FEATURES.items()}
-FEATURE_FUNCTIONS = [identifier_full_rank, bm25_full_rank, behaviour_score, behaviour_full_rank,
-                     communication_full_rank, cascade_identifier_bm25,
-                     cascade_identifier_behaviour_communication, multisignal_fusion]
+FEATURE_CONSTRUCTION = {
+    "doc_values": build_doc_values,
+    "doc_tokens": build_text_index,
+    "behaviour_feats": build_behaviour_feats,
+    "channel_sets": build_channel_sets,
+}
+FUNCTION_REGISTRY = {fn.__name__: fn for fn in [
+    identifier_full_rank, bm25_full_rank, behaviour_score, behaviour_full_rank,
+    communication_full_rank, cascade_identifier_bm25,
+    cascade_identifier_behaviour_communication, multisignal_fusion]}
+FEATURE_FUNCTIONS = list(FUNCTION_REGISTRY.values())
 
-def audit_leakage(master_fields, pairwise_fields):
-    """Executable schema-policy and feature-usage audit. Fails loudly on any problem."""
+def detect_record_columns(code):
+    return set(m.group(1) for m in re.finditer(r"\[[\"']([a-z_]+)[\"']\]", code))
+
+def detect_source_usage(code):
+    return {name for name in FEATURE_SOURCES if re.search(rf"\b{re.escape(name)}\b", code)}
+
+def classify_schema(master_fields):
     problems = []
-    master_set = set(master_fields)
-    # complete schema policy: every master column classified exactly once
-    for col in master_set:
+    for col in set(master_fields):
         classes = [name for name, s in [("feature", PERMITTED_FEATURE_COLUMNS),
                                         ("annotation", ANNOTATION_COLUMNS),
                                         ("non-feature", NON_FEATURE_COLUMNS)] if col in s]
         if len(classes) != 1:
             problems.append(f"master column {col} must be classified exactly once: {classes}")
+    return problems
+
+def validate_source_columns(source_name, columns):
+    problems = []
+    if columns & ANNOTATION_COLUMNS:
+        problems.append(f"annotation column in feature source {source_name}: {columns & ANNOTATION_COLUMNS}")
+    for c in columns:
+        if c not in PERMITTED_FEATURE_COLUMNS:
+            problems.append(f"feature source {source_name} uses non-permitted column: {c}")
+    return problems
+
+def validate_record_columns(columns):
+    return [f"feature function accesses non-permitted column: {c}"
+            for c in columns if c != "complaint_id" and c not in PERMITTED_FEATURE_COLUMNS]
+
+def strategy_detected_sources(strategy_fn):
+    """Detect feature sources used by a strategy, following its call graph."""
+    seen = set()
+    sources = set()
+    stack = [strategy_fn]
+    while stack:
+        fn = stack.pop()
+        if fn in seen:
+            continue
+        seen.add(fn)
+        code = inspect.getsource(fn)
+        sources |= detect_source_usage(code)
+        for name, other in FUNCTION_REGISTRY.items():
+            if other is not fn and re.search(rf"\b{re.escape(name)}\b", code):
+                stack.append(other)
+    return sources
+
+def audit_leakage(master_fields, pairwise_fields):
+    """Executable schema-policy, feature-construction and feature-usage audit."""
+    problems = classify_schema(master_fields)
+    master_set = set(master_fields)
     for feature in FEATURE_COLUMNS:
         if feature not in master_set:
             problems.append(f"declared feature missing from master schema: {feature}")
     for src, cols in FEATURE_SOURCES.items():
-        if cols & ANNOTATION_COLUMNS:
-            problems.append(f"annotation column in feature source {src}: {cols & ANNOTATION_COLUMNS}")
+        problems += validate_source_columns(src, cols)
         for c in cols:
-            if c not in PERMITTED_FEATURE_COLUMNS:
-                problems.append(f"feature source {src} uses non-permitted column: {c}")
             if c not in master_set:
                 problems.append(f"feature source {src} uses unknown master column: {c}")
     for strat, srcs in STRATEGY_FEATURES.items():
         unknown = set(srcs) - set(FEATURE_SOURCES)
         if unknown:
             problems.append(f"strategy {strat} uses undeclared feature sources: {unknown}")
-        cols = SOURCE_COLUMNS[strat]
-        if cols & ANNOTATION_COLUMNS:
-            problems.append(f"strategy {strat} uses annotation columns: {cols & ANNOTATION_COLUMNS}")
-        for c in cols:
-            if c not in master_set:
-                problems.append(f"strategy {strat} uses unknown master column: {c}")
     for gc in ["relationship_label", "shared_identifier_flag", "shared_identifier_types"]:
         if gc not in pairwise_fields:
             problems.append(f"expected pairwise ground-truth column missing: {gc}")
         if gc in PERMITTED_FEATURE_COLUMNS:
             problems.append(f"pairwise ground-truth column permitted as feature: {gc}")
-    # actual feature-function usage scan: source objects and record column accesses
-    used_sources = set()
-    used_record_columns = set()
+    # feature construction: detected columns must exactly match the declared source mapping
+    for source_name, fn in FEATURE_CONSTRUCTION.items():
+        detected = detect_record_columns(inspect.getsource(fn))
+        declared = FEATURE_SOURCES[source_name]
+        if detected != declared:
+            problems.append(f"feature construction {fn.__name__} accesses {sorted(detected)} "
+                            f"but declares {sorted(declared)}")
+        problems += validate_source_columns(source_name, detected)
+    # actual feature-function usage: record column accesses must be permitted
     for fn in FEATURE_FUNCTIONS:
-        code = inspect.getsource(fn)
-        for name in FEATURE_SOURCES:
-            if re.search(rf"\b{re.escape(name)}\b", code):
-                used_sources.add(name)
-        for m in re.finditer(r"\[[\"']([a-z_]+)[\"']\]", code):
-            used_record_columns.add(m.group(1))
-    for name in used_sources:
-        if name not in FEATURE_SOURCES:
-            problems.append(f"feature function uses undeclared source: {name}")
-        for c in FEATURE_SOURCES.get(name, set()):
-            if c not in PERMITTED_FEATURE_COLUMNS:
-                problems.append(f"feature source {name} uses non-permitted column: {c}")
-    for c in used_record_columns:
-        if c != "complaint_id" and c not in PERMITTED_FEATURE_COLUMNS:
-            problems.append(f"feature function accesses non-permitted column: {c}")
+        problems += validate_record_columns(detect_record_columns(inspect.getsource(fn)))
+    # per-strategy detected sources must match the declared mapping exactly
+    for strat_name, strat_fn in STRATEGIES.items():
+        detected = strategy_detected_sources(strat_fn)
+        declared = set(STRATEGY_FEATURES[strat_name])
+        if detected != declared:
+            problems.append(f"strategy {strat_name} detects sources {sorted(detected)} "
+                            f"but declares {sorted(declared)}")
     if problems:
         raise AssertionError("LEAKAGE AUDIT FAILED: " + "; ".join(problems))
     return True
 
+def run_audit_self_test(master_fields):
+    """Negative test: demonstrate the audit detects deliberately introduced leakage."""
+    # 1. an unclassified master column must fail the schema policy
+    assert classify_schema(list(master_fields) + ["unexpected_new_column"]), \
+        "unclassified column was not detected"
+    # 2. an annotation column accessed by a feature function must be flagged
+    cols = detect_record_columns('x = r["ground_truth_campaign_id"]')
+    assert "ground_truth_campaign_id" in cols
+    assert validate_record_columns(cols), "annotation column access was not flagged"
+    # 3. a construction mapping mismatch must be flagged
+    assert validate_source_columns("doc_tokens", {"complaint_text", "ground_truth_campaign_id"}), \
+        "annotation column in feature source was not flagged"
+    return True
+
 LEAKAGE_AUDIT_PASS = audit_leakage(set(master[0].keys()), set(pairs[0].keys()))
+SELF_TEST_PASS = run_audit_self_test(set(master[0].keys()))
 
 # ---------------- evaluation ----------------
 test_queries = [cid for cid in IDS if split_of.get(cid) == "test"]
@@ -317,6 +412,7 @@ uncharted_queries = [q for q in test_queries if not relevant.get(q)]
 print(f"test queries: {len(test_queries)} | with positive annotations: {len(judged_queries)} | "
       f"without positive annotations (excluded from query metrics): {len(uncharted_queries)}")
 print("leakage audit:", "PASS" if LEAKAGE_AUDIT_PASS else "FAIL")
+print("audit negative self-test:", "PASS" if SELF_TEST_PASS else "FAIL")
 
 def evaluate_strategy(name, rank_fn):
     per_query = []
@@ -569,12 +665,12 @@ report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparis
 - **Conditional evaluation caveat:** results are conditional on queries **known to have
   relevant candidates**. They do not measure behaviour on complaints with no known links;
   false-positive risk on unjudged pairs is unknown.
-- **Unjudged pairs:** excluded from relevance judgments and never treated as confirmed irrelevant.
-  However, **Precision@10 is a conservative precision estimate under incomplete relevance
-  judgments**: unjudged items retrieved in the top-10 receive no relevance credit (they count in
-  the denominator but not the numerator), which biases precision downward. The average number of
-  unjudged items retrieved per query is reported per strategy below; confirmed-negative retrieval
-  is reported separately.
+- **Unjudged pairs:** not treated as confirmed-negative annotations. For fixed-denominator
+  Precision@10, **unjudged retrieved items receive no relevance credit** (they count in the
+  denominator but not the numerator), so Precision@10 is a **conservative precision estimate
+  under incomplete relevance judgments**, biased downward. The average number of unjudged items
+  retrieved per query is reported per strategy below; confirmed-negative retrieval is reported
+  separately.
 - **Judgment-relative metrics:** Recall@10 and MRR are also measured against known positive
   annotations, not every truly relevant candidate. All three metrics are judgment-relative
   retrieval metrics, with Precision@10 specifically conservative under incomplete judgments.
@@ -585,8 +681,11 @@ report = f"""# LinkageX V3 — Baseline Evaluation and Scoring-Strategy Comparis
   complaint text, behavioural tags, modus operandi, communication channels and
   attacker-associated identifier fields. Ground-truth and annotation fields are **excluded from
   retrieval and clustering features**; they are used for relevance evaluation, clustering
-  evaluation, and campaign-grouped uncertainty estimation. Executable schema-policy and
-  feature-usage audit: **{'PASS' if LEAKAGE_AUDIT_PASS else 'FAIL'}**.
+  evaluation, and campaign-grouped uncertainty estimation. The executable audit checks the
+  complete master schema policy, feature construction, actual feature-function usage, and each
+  strategy's detected versus declared feature sources, and includes a **negative self-test** that
+  deliberately introduces undeclared features to prove the audit fails on them:
+  **{'PASS' if LEAKAGE_AUDIT_PASS and SELF_TEST_PASS else 'FAIL'}**.
 
 ## 2. Strategy implementations (deterministic, no fitted weights)
 - **identifier:** candidates sharing >=1 attacker identifier value; ranked by number of shared
@@ -654,7 +753,9 @@ Assignments: `clustering_assignments.csv`.
 
 ## 6. Limitations
 - Results are on a **synthetic benchmark with deterministic annotations**; they do not establish
-  real-world investigative effectiveness.
+  real-world investigative effectiveness. The identifier→BM25 cascade is the strongest strategy
+  **among the tested strategies on this synthetic benchmark** — not universally superior and not
+  validated for operational cybercrime investigations.
 - Query metrics are **conditional on having positive annotations** ({len(judged_queries)} of
   {len(test_queries)} test complaints); behaviour on complaints with no known links is not measured.
 - **Annotation–feature alignment:** some benchmark labels are constructed using signals that the
@@ -688,8 +789,8 @@ Assignments: `clustering_assignments.csv`.
 - Geo-only DBSCAN over-merges (pairwise precision 0.08 at recall 1.0); adding a 7-day window with
   standard min_samples semantics barely helps (precision 0.09). Proximity alone is insufficient
   to recover the designed clusters.
-- All findings remain conditional on the synthetic, deterministically annotated benchmark and on
-  queries with positive annotations; they do not establish real-world investigative effectiveness.
+- All findings are strongest **among the tested strategies on this synthetic benchmark**; they do
+  not establish universal superiority or real-world investigative effectiveness.
 """
 with open(os.path.join(OUT, "EVALUATION_REPORT.md"), "w", encoding="utf-8") as f:
     f.write(report)

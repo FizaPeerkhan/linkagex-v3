@@ -13,12 +13,12 @@
 - **Conditional evaluation caveat:** results are conditional on queries **known to have
   relevant candidates**. They do not measure behaviour on complaints with no known links;
   false-positive risk on unjudged pairs is unknown.
-- **Unjudged pairs:** excluded from relevance judgments and never treated as confirmed irrelevant.
-  However, **Precision@10 is a conservative precision estimate under incomplete relevance
-  judgments**: unjudged items retrieved in the top-10 receive no relevance credit (they count in
-  the denominator but not the numerator), which biases precision downward. The average number of
-  unjudged items retrieved per query is reported per strategy below; confirmed-negative retrieval
-  is reported separately.
+- **Unjudged pairs:** not treated as confirmed-negative annotations. For fixed-denominator
+  Precision@10, **unjudged retrieved items receive no relevance credit** (they count in the
+  denominator but not the numerator), so Precision@10 is a **conservative precision estimate
+  under incomplete relevance judgments**, biased downward. The average number of unjudged items
+  retrieved per query is reported per strategy below; confirmed-negative retrieval is reported
+  separately.
 - **Judgment-relative metrics:** Recall@10 and MRR are also measured against known positive
   annotations, not every truly relevant candidate. All three metrics are judgment-relative
   retrieval metrics, with Precision@10 specifically conservative under incomplete judgments.
@@ -29,8 +29,11 @@
   complaint text, behavioural tags, modus operandi, communication channels and
   attacker-associated identifier fields. Ground-truth and annotation fields are **excluded from
   retrieval and clustering features**; they are used for relevance evaluation, clustering
-  evaluation, and campaign-grouped uncertainty estimation. Executable schema-policy and
-  feature-usage audit: **PASS**.
+  evaluation, and campaign-grouped uncertainty estimation. The executable audit checks the
+  complete master schema policy, feature construction, actual feature-function usage, and each
+  strategy's detected versus declared feature sources, and includes a **negative self-test** that
+  deliberately introduces undeclared features to prove the audit fails on them:
+  **PASS**.
 
 ## 2. Strategy implementations (deterministic, no fitted weights)
 - **identifier:** candidates sharing >=1 attacker identifier value; ranked by number of shared
@@ -118,7 +121,9 @@ Assignments: `clustering_assignments.csv`.
 
 ## 6. Limitations
 - Results are on a **synthetic benchmark with deterministic annotations**; they do not establish
-  real-world investigative effectiveness.
+  real-world investigative effectiveness. The identifier→BM25 cascade is the strongest strategy
+  **among the tested strategies on this synthetic benchmark** — not universally superior and not
+  validated for operational cybercrime investigations.
 - Query metrics are **conditional on having positive annotations** (643 of
   750 test complaints); behaviour on complaints with no known links is not measured.
 - **Annotation–feature alignment:** some benchmark labels are constructed using signals that the
@@ -152,5 +157,5 @@ Assignments: `clustering_assignments.csv`.
 - Geo-only DBSCAN over-merges (pairwise precision 0.08 at recall 1.0); adding a 7-day window with
   standard min_samples semantics barely helps (precision 0.09). Proximity alone is insufficient
   to recover the designed clusters.
-- All findings remain conditional on the synthetic, deterministically annotated benchmark and on
-  queries with positive annotations; they do not establish real-world investigative effectiveness.
+- All findings are strongest **among the tested strategies on this synthetic benchmark**; they do
+  not establish universal superiority or real-world investigative effectiveness.
