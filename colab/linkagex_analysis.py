@@ -1,8 +1,15 @@
-"""Reusable LinkageX V3 analyses for Google Colab and local Python.
+"""Reusable exploratory LinkageX V3 analyses for Google Colab and local Python.
 
-All feature functions use complaint features only. Ground-truth files are loaded
-separately for optional evaluation and are never used as retrieval, clustering,
-or network features.
+All feature functions use complaint-level features only. Ground-truth files are
+loaded separately for optional evaluation and are never used as model features.
+Clustering operates on all eligible master complaints; ground-truth cluster IDs
+are joined only in a separate evaluation step.
+
+The exploratory identifier policy uses raw values from every ATTACKER_FIELDS
+column. It differs from the frozen pairwise annotation derivation rules, which
+use a restricted identifier set and special URL/domain handling. It is not
+annotation-aligned and must not be used for benchmark comparisons without a
+separate evaluation protocol.
 """
 from __future__ import annotations
 
@@ -51,9 +58,6 @@ VICTIM_GROUP_COLUMNS = {
     "victim_city",
     "victim_district",
     "victim_state",
-    "incident_city",
-    "incident_district",
-    "incident_state",
 }
 
 
@@ -160,12 +164,13 @@ class BM25Index:
 
 
 class HybridRetriever:
-    """Explainable hybrid retrieval over four separate evidence rankings.
+    """Experimental full-corpus hybrid retrieval over four evidence rankings.
 
     The default semantic signal is TF-IDF similarity, a lightweight lexical
     semantic proxy. Pass a sentence-transformers model name to use embeddings.
-    Reciprocal rank fusion combines the four rankings without fitted weights.
-    An optional identifier-first cascade places identifier matches before RRF fills.
+    Reciprocal rank fusion and the optional identifier-first cascade are
+    exploratory alternatives, not a selected final score-fusion strategy or a
+    benchmark evaluation. The full corpus is transductive and ignores splits.
     """
 
     def __init__(self, master, semantic_model=None):
@@ -247,19 +252,28 @@ class HybridRetriever:
         return self.bm25.scores(query_id)
 
     def semantic_scores(self, query_id):
-        """Return positive semantic similarities, excluding the query itself."""
+        """Return semantic scores while preserving dense negative similarities.
+
+        Sparse TF-IDF retains positive-overlap candidates. Dense sentence
+        embeddings retain every non-query candidate, including negative and zero
+        cosine similarities, so their ranking is not silently truncated.
+        """
         query_index = self.position[query_id]
         if hasattr(self.semantic_matrix, "tocsr"):
             similarities = self.semantic_matrix[query_index].dot(self.semantic_matrix.T).toarray().ravel()
-        else:
-            similarities = np.asarray(
-                self.semantic_matrix @ self.semantic_matrix[query_index]
-            ).ravel()
-        similarities[query_index] = 0.0
+            similarities[query_index] = 0.0
+            return {
+                cid: float(similarities[index])
+                for index, cid in enumerate(self.ids)
+                if index != query_index and similarities[index] > 0
+            }
+        similarities = np.asarray(
+            self.semantic_matrix @ self.semantic_matrix[query_index]
+        ).ravel()
         return {
             cid: float(similarities[index])
             for index, cid in enumerate(self.ids)
-            if index != query_index and similarities[index] > 0
+            if index != query_index
         }
 
     def behaviour_scores(self, query_id):
@@ -338,12 +352,12 @@ class HybridRetriever:
         return pd.DataFrame(rows)
 
     def hybrid_rank(self, query_id, k=10, rrf_k=60, identifier_first=False):
-        """Return hybrid results, optionally putting identifier matches before RRF fills."""
+        """Return exploratory full-corpus results for an experimental fusion alternative."""
         rankings, raw_scores = self.signal_rankings(query_id)
         return self._hybrid_frame(query_id, rankings, raw_scores, k, rrf_k, identifier_first)
 
     def explain_query(self, query_id, k=10, rrf_k=60, identifier_first=False):
-        """Return hybrid results and separate top-k tables for every signal."""
+        """Return exploratory hybrid results and separate signal rankings, not benchmark metrics."""
         rankings, raw_scores = self.signal_rankings(query_id)
         hybrid = self._hybrid_frame(query_id, rankings, raw_scores, k, rrf_k, identifier_first)
         tables = {}
@@ -379,29 +393,28 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return 2 * 6371.0 * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
 
 
-def _prepare_cluster_points(master, evaluation_ids=None):
-    _require_columns(
-        master,
-        [
-            "complaint_id",
-            "incident_latitude",
-            "incident_longitude",
-            "incident_start_timestamp",
-            "incident_city",
-            "incident_district",
-            "incident_state",
-        ],
-        "master",
-    )
+def _prepare_cluster_points(master, require_timestamp=False):
+    required = [
+        "complaint_id",
+        "incident_latitude",
+        "incident_longitude",
+        "incident_city",
+        "incident_district",
+        "incident_state",
+    ]
+    if require_timestamp:
+        required.append("incident_start_timestamp")
+    _require_columns(master, required, "master")
     points = master.copy()
-    if evaluation_ids is not None:
-        points = points[points["complaint_id"].isin(set(evaluation_ids))]
     points["_latitude"] = pd.to_numeric(points["incident_latitude"], errors="coerce")
     points["_longitude"] = pd.to_numeric(points["incident_longitude"], errors="coerce")
-    points["_timestamp"] = pd.to_datetime(
-        points["incident_start_timestamp"], errors="coerce", utc=True
-    )
-    points = points.dropna(subset=["_latitude", "_longitude", "_timestamp"])
+    drop_columns = ["_latitude", "_longitude"]
+    if require_timestamp:
+        points["_timestamp"] = pd.to_datetime(
+            points["incident_start_timestamp"], errors="coerce", utc=True
+        )
+        drop_columns.append("_timestamp")
+    points = points.dropna(subset=drop_columns)
     return points.sort_values("complaint_id").reset_index(drop=True)
 
 
@@ -435,7 +448,9 @@ def _cluster_labels(points, eps_km, time_window_days, min_samples):
         return np.asarray([], dtype=int)
     latitudes = points["_latitude"].to_numpy(dtype=float)
     longitudes = points["_longitude"].to_numpy(dtype=float)
-    timestamps = points["_timestamp"].map(lambda value: value.timestamp()).to_numpy(dtype=float)
+    timestamps = None
+    if time_window_days is not None:
+        timestamps = points["_timestamp"].map(lambda value: value.timestamp()).to_numpy(dtype=float)
     adjacency = []
     for i in range(len(points)):
         distances = haversine_km(latitudes[i], longitudes[i], latitudes, longitudes)
@@ -455,27 +470,57 @@ def _cluster_result(points, labels):
         "incident_state",
         "incident_latitude",
         "incident_longitude",
-        "incident_start_timestamp",
     ]
+    if "incident_start_timestamp" in points.columns:
+        columns.append("incident_start_timestamp")
     result = points[columns].copy()
     result["cluster_id"] = labels
     return result
 
 
-def geographical_clustering(master, eps_km=50.0, min_samples=3, evaluation_ids=None):
-    """Cluster incidents using haversine distance and standard DBSCAN semantics."""
-    points = _prepare_cluster_points(master, evaluation_ids)
+def geographical_clustering(master, eps_km=50.0, min_samples=3):
+    """Cluster all eligible master complaints using only geographical features."""
+    points = _prepare_cluster_points(master, require_timestamp=False)
     labels = _cluster_labels(points, eps_km, None, min_samples)
     return _cluster_result(points, labels)
 
 
-def spatiotemporal_clustering(
-    master, eps_km=50.0, time_window_days=7, min_samples=3, evaluation_ids=None
-):
-    """Cluster incidents using haversine distance plus an absolute time window."""
-    points = _prepare_cluster_points(master, evaluation_ids)
+def spatiotemporal_clustering(master, eps_km=50.0, time_window_days=7, min_samples=3):
+    """Cluster all eligible master complaints using coordinates and timestamps."""
+    points = _prepare_cluster_points(master, require_timestamp=True)
     labels = _cluster_labels(points, eps_km, time_window_days, min_samples)
     return _cluster_result(points, labels)
+
+
+def count_clusters(assignments):
+    """Count non-noise clusters, excluding the DBSCAN noise label -1."""
+    if assignments.empty:
+        return 0
+    return int(assignments.loc[assignments["cluster_id"] >= 0, "cluster_id"].nunique())
+
+
+def write_exploratory_outputs(output_dir, outputs):
+    """Write new exploratory CSVs without overwriting existing or frozen files."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    frozen_evaluation_names = {
+        "EVALUATION_REPORT.md",
+        "retrieval_metrics_by_query.csv",
+        "clustering_assignments.csv",
+    }
+    paths = {}
+    for filename in outputs:
+        if Path(filename).name != filename:
+            raise ValueError(f"Export filename must not contain a directory: {filename}")
+        if filename.startswith("LINKAGEX_") or filename in frozen_evaluation_names:
+            raise ValueError(f"Refusing to overwrite frozen dataset or evaluation output: {filename}")
+        path = output_dir / filename
+        if path.exists():
+            raise FileExistsError(f"Refusing to overwrite exploratory export: {path}")
+        paths[filename] = path
+    for filename, frame in outputs.items():
+        frame.to_csv(paths[filename], index=False)
+    return [str(paths[filename]) for filename in outputs]
 
 
 def temporal_similarity(master, query_id, window_days=7):
@@ -548,8 +593,10 @@ def communication_similarity(master, query_id):
                 "complaint_id": cid,
                 "shared_channels": len(query_channels & channels),
                 "jaccard": len(query_channels & channels) / len(union) if union else 0.0,
-                "primary_channel_match": bool(query_primary) and query_primary == row["primary_communication_channel"],
-                "sequence_match": query_sequence == sequence,
+                "primary_channel_match": _present(query_primary)
+                and _present(row["primary_communication_channel"])
+                and query_primary == row["primary_communication_channel"],
+                "sequence_match": bool(query_sequence) and bool(sequence) and query_sequence == sequence,
                 "sequence_position_matches": sum(
                     left == right for left, right in zip(query_sequence, sequence)
                 ),
@@ -664,24 +711,14 @@ def victim_profile_summary(master, group_column):
 
 
 def victim_profile_association(master, group_column):
-    """Return a descriptive chi-square association and Cramér's V, not vulnerability labels."""
+    """Return row-normalized descriptive associations without inferential statistics."""
     work = _victim_work(master, group_column)
-    table = pd.crosstab(work[group_column], work["_crime_category"])
-    table = table.loc[table.sum(axis=1) > 0, table.sum(axis=0) > 0]
-    if min(table.shape) < 2 or table.to_numpy().sum() == 0:
-        return table, {"chi2": float("nan"), "p_value": float("nan"), "dof": 0, "cramers_v": float("nan")}
-    from scipy.stats import chi2_contingency
-
-    chi2, p_value, dof, _ = chi2_contingency(table)
-    n = table.to_numpy().sum()
-    denominator = n * min(table.shape[0] - 1, table.shape[1] - 1)
-    cramers_v = math.sqrt(chi2 / denominator) if denominator else float("nan")
-    return table, {
-        "chi2": float(chi2),
-        "p_value": float(p_value),
-        "dof": int(dof),
-        "cramers_v": float(cramers_v),
-    }
+    counts = pd.crosstab(work[group_column], work["_crime_category"])
+    counts = counts.loc[counts.sum(axis=1) > 0, counts.sum(axis=0) > 0]
+    if counts.empty or counts.to_numpy().sum() == 0:
+        return counts, {"complaints": 0}
+    proportions = counts.div(counts.sum(axis=1), axis=0).fillna(0)
+    return proportions, {"complaints": int(counts.to_numpy().sum())}
 
 
 def build_identifier_network(master, min_identifier_occurrences=1):
@@ -723,7 +760,10 @@ def build_identifier_network(master, min_identifier_occurrences=1):
 
 
 def identifier_network_communities(master, min_identifier_occurrences=2, seed=42):
-    """Detect communities in the identifier graph and return complaint assignments."""
+    """Return complaint assignments with complaint-only community sizes.
+
+    Communities are exploratory graph groups, not campaign or offender labels.
+    """
     import networkx as nx
 
     graph = build_identifier_network(master, min_identifier_occurrences)
@@ -743,7 +783,11 @@ def identifier_network_communities(master, min_identifier_occurrences=2, seed=42
         for community_id, community in enumerate(communities, start=1)
         for node in community
     }
-    community_sizes = Counter(assignment.values())
+    community_sizes = Counter(
+        assignment[node]
+        for node, attributes in graph.nodes(data=True)
+        if attributes.get("node_type") == "complaint"
+    )
     rows = []
     for node, attributes in graph.nodes(data=True):
         if attributes.get("node_type") != "complaint":
