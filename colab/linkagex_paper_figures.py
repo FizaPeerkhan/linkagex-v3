@@ -116,8 +116,8 @@ def figure_provenance(output_path):
     ax.axis("off")
     boxes = [
         (0.01, "Baseline dataset\n1,020 complaints"),
-        (0.21, "Designed\ntransformation rules"),
-        (0.41, "Deterministic code\nrecords + labels"),
+        (0.21, "AI-assisted design\ntransformation rules"),
+        (0.41, "Deterministic code\nrecords + assigned labels"),
         (0.61, "Final synthetic dataset\n5,000 complaints"),
         (0.81, "Deterministic validation\n28 checks passed"),
     ]
@@ -125,7 +125,7 @@ def figure_provenance(output_path):
         _box(ax, x, 0.38, 0.16, 0.28, text)
     for index in range(len(boxes) - 1):
         _arrow(ax, (boxes[index][0] + 0.16, 0.52), (boxes[index + 1][0], 0.52))
-    ax.text(0.5, 0.18, "Simplified provenance schematic; see the methodology for full disclosure.", ha="center", fontsize=9)
+    ax.text(0.5, 0.18, "Simplified schematic: AI-assisted design rules → deterministic record generation and label assignment; see methodology for full disclosure.", ha="center", fontsize=9)
     ax.set_title("Dataset construction and validation", fontsize=14, pad=12)
     return _save(fig, output_path)
 
@@ -229,8 +229,8 @@ def figure_clustering(results, output_path):
     ax.set_ylabel("Score")
     ax.grid(axis="y", alpha=0.2)
     ax.legend()
-    ax.set_title("Spatiotemporal clustering — final synthetic dataset", fontsize=14)
-    fig.text(0.5, 0.01, "Pairwise co-membership evaluation; proximity clusters are not campaign clusters.", ha="center", fontsize=9)
+    ax.set_title("Spatiotemporal clustering — 3,980-record frozen evaluation cohort", fontsize=14)
+    fig.text(0.5, 0.01, "Frozen evaluation cohort: 3,980 records. Pairwise co-membership; proximity clusters are not campaign clusters.", ha="center", fontsize=9)
     fig.tight_layout(rect=[0, 0.05, 1, 1])
     return _save(fig, output_path)
 
