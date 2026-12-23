@@ -254,6 +254,58 @@ class ColabAnalysisTests(unittest.TestCase):
         all_text = "\n".join("".join(cell["source"]) for cell in cells)
         self.assertIn("not a benchmark evaluation", all_text)
 
+    def test_shared_identifier_evidence_uses_complaint_specific_fields(self):
+        master = make_master(
+            [
+                make_row(
+                    "Q",
+                    attacker_phone_numbers='["SHARED"]',
+                    attacker_email_addresses='["SHARED"]',
+                ),
+                make_row(
+                    "C",
+                    attacker_email_addresses='["SHARED"]',
+                    attacker_bank_accounts='["SHARED"]',
+                ),
+                make_row("OTHER", attacker_crypto_wallets='["SHARED"]'),
+            ]
+        )
+        retriever = lx.HybridRetriever(master)
+        self.assertEqual(
+            retriever.shared_identifier_evidence("Q", "C"),
+            [
+                {
+                    "identifier": "SHARED",
+                    "query_fields": ["attacker_email_addresses", "attacker_phone_numbers"],
+                    "candidate_fields": ["attacker_bank_accounts", "attacker_email_addresses"],
+                }
+            ],
+        )
+
+    def test_victim_summary_excludes_explicit_non_cybercrime_record(self):
+        master = make_master(
+            [
+                make_row("CYBER", victim_age_group="26_35", crime_category="FINANCIAL_CYBER_FRAUD"),
+                make_row("NON_CYBER", victim_age_group="26_35", crime_category="NON_CYBERCRIME"),
+                make_row("BLANK", victim_age_group="26_35", crime_category=""),
+            ]
+        )
+        summary, _ = lx.victim_profile_summary(master, "victim_age_group")
+        row = summary.iloc[0]
+        self.assertEqual(row["complaints"], 3)
+        self.assertEqual(row["classified_cybercrime"], 1)
+
+    def test_behaviour_heuristic_documentation_is_explicit(self):
+        formula = "tag overlap + modus-operandi Jaccard similarity + exact deception-method match"
+        documentation = lx.HybridRetriever.behaviour_scores.__doc__
+        self.assertIn(formula, documentation)
+        self.assertIn("uncalibrated", documentation)
+        self.assertIn("not a selected final weighting strategy", documentation)
+        readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+        self.assertIn(formula, readme)
+        notebook_text = "\n".join("".join(cell["source"]) for cell in notebook()["cells"])
+        self.assertIn(formula, notebook_text)
+
 
 if __name__ == "__main__":
     unittest.main()

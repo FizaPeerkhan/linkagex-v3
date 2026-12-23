@@ -120,6 +120,20 @@ def _present(value):
     return bool(str(value).strip()) and str(value).strip().lower() not in {"nan", "none"}
 
 
+def _is_classified_cybercrime(value):
+    if not _present(value):
+        return False
+    normalized = str(value).strip().upper().replace("-", "_").replace(" ", "_")
+    return normalized not in {
+        "NOT_CLASSIFIED",
+        "NON_CYBERCRIME",
+        "NON_CYBERCRIME_HARD_NEGATIVE",
+        "UNKNOWN",
+        "NOT_APPLICABLE",
+        "NOT_REPORTED",
+    }
+
+
 class BM25Index:
     """Deterministic BM25 index over complaint narratives."""
 
@@ -194,8 +208,8 @@ class HybridRetriever:
 
     def _build_identifier_index(self):
         self.identifier_values = {cid: set() for cid in self.ids}
+        self.identifier_fields = {cid: defaultdict(set) for cid in self.ids}
         self.value_to_ids = defaultdict(set)
-        self.value_fields = defaultdict(set)
         for _, row in self.master.iterrows():
             cid = row["complaint_id"]
             for field in ATTACKER_FIELDS:
@@ -203,8 +217,8 @@ class HybridRetriever:
                     if not value:
                         continue
                     self.identifier_values[cid].add(value)
+                    self.identifier_fields[cid][value].add(field)
                     self.value_to_ids[value].add(cid)
-                    self.value_fields[value].add(field)
 
     def _build_behaviour_index(self):
         self.behaviour_tags = {}
@@ -277,7 +291,11 @@ class HybridRetriever:
         }
 
     def behaviour_scores(self, query_id):
-        """Score shared tags, modus-operandi similarity, and deception match."""
+        """Return an exploratory, uncalibrated behavioural heuristic score.
+
+        The score is tag overlap + modus-operandi Jaccard similarity + exact deception-method match.
+        It is not a selected final weighting strategy or a benchmark-evaluated score.
+        """
         query_tags = self.behaviour_tags[query_id]
         query_modus = self.modus_tokens[query_id]
         query_deception = self.deception_methods[query_id]
@@ -371,10 +389,14 @@ class HybridRetriever:
         return hybrid, tables
 
     def shared_identifier_evidence(self, query_id, candidate_id):
-        """Return shared values and their attacker-field provenance."""
+        """Return shared values with field provenance for each complaint separately."""
         shared = self.identifier_values[query_id] & self.identifier_values[candidate_id]
         return [
-            {"identifier": value, "attacker_fields": sorted(self.value_fields[value])}
+            {
+                "identifier": value,
+                "query_fields": sorted(self.identifier_fields[query_id][value]),
+                "candidate_fields": sorted(self.identifier_fields[candidate_id][value]),
+            }
             for value in sorted(shared)
         ]
 
@@ -695,13 +717,20 @@ def _victim_work(master, group_column):
 
 
 def victim_profile_summary(master, group_column):
-    """Return group counts and crime-category distributions for a victim profile."""
+    """Return group counts and crime-category distributions for a victim profile.
+
+    `classified_cybercrime` excludes blank, unclassified, and explicit
+    non-cybercrime category labels.
+    """
     work = _victim_work(master, group_column)
     summary = (
         work.groupby(group_column, dropna=False)
         .agg(
             complaints=("complaint_id", "count"),
-            classified_cybercrime=("_crime_category", lambda values: int((values != "NOT_CLASSIFIED").sum())),
+            classified_cybercrime=(
+                "_crime_category",
+                lambda values: int(sum(_is_classified_cybercrime(value) for value in values)),
+            ),
         )
         .reset_index()
         .sort_values("complaints", ascending=False)

@@ -42,6 +42,10 @@ The core dependencies are normally preinstalled in Colab. To install them explic
 
 RRF and the identifier-first cascade are separate **experimental alternatives**, not a selected final numerical score-fusion strategy. The notebook displays both without performance claims and does not claim superiority over the frozen identifier→BM25 cascade.
 
+Shared identifier evidence reports `query_fields` and `candidate_fields` separately, using only the fields present on each complaint rather than corpus-wide field provenance.
+
+The behavioural signal is an exploratory, uncalibrated heuristic: **tag overlap + modus-operandi Jaccard similarity + exact deception-method match**. It is not a selected final weighting strategy or a benchmark-evaluated score.
+
 The exploratory identifier policy uses raw values from every `ATTACKER_FIELDS` column, including `attacker_ifsc_codes` and `other_attacker_identifiers`. It differs from the frozen pairwise annotation derivation rules, which use a restricted identifier set and special URL/domain handling. It is **not annotation-aligned**. Do not evaluate it against the frozen pairwise labels or compare it with the frozen cascade without a separately designed and validated protocol.
 
 Victim phone numbers and victim email addresses are never included in identifier retrieval or network features.
