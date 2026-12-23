@@ -39,7 +39,7 @@ Hashes were computed from the files at the implementation baseline above. The Gi
 
 - All V3 records are **synthetic** and must not be presented as real-world crime statistics.
 - For the 3,980 new V3 complaints, Mistral AI designed the donor-based generation and labelling rules; deterministic code produced the records and assigned the labels. No free-form AI text was generated per record.
-- V2 baseline provenance is undocumented. V3 has deterministic validation but **no human review or manual annotation yet**; the V3 annotation columns remain empty.
+- V2 baseline provenance is undocumented. V3 has deterministic validation but **no human review or manual annotation yet**. The master fields `reported_digital_identifiers` and `psychological_manipulation_tactics` are empty; the pairwise ground-truth relationship labels are populated through deterministic rules.
 - New narratives reuse donor templates. Identifier values are synthetic, coordinates are approximate city-level values, and language coverage is English and Hinglish only.
 - `reported_vulnerability_factors` is `NOT_REPORTED` for all 5,000 rows. No demographic vulnerability labels were generated.
 - The frozen dataset report records preservation of the original 1,020 rows in all 58 preserved columns and the dataset validation checks described there.
@@ -71,7 +71,7 @@ Digital identifiers are the primary evidence dimension for complaint linkage. Be
 
 - Campaign IDs, attack-pattern IDs, cluster IDs, pairwise labels, and other ground-truth fields are evaluation resources, **never model features**.
 - Retrieval relevance labels are exactly `RELATED_BY_DESIGN`, `IDENTIFIER_ASSOCIATED`, and `BEHAVIOURALLY_SIMILAR`.
-- `NO_DIRECT_LINKAGE` and `NON_CYBERCRIME_HARD_NEGATIVE` are confirmed non-relevant labels and are tracked separately.
+- `NO_DIRECT_LINKAGE` and `NON_CYBERCRIME_HARD_NEGATIVE` are designated non-relevant labels under the synthetic benchmark annotation scheme and are tracked separately.
 - `SPATIOTEMPORALLY_RELATED` and `COMMUNICATION_SIMILAR` are context similarities, not linkage relevance labels.
 - Unannotated pairs remain **UNJUDGED**, not negative examples.
 - The fixed test split contains 750 complaints: **643** have positive annotations and are evaluated; **107** have no positive annotation and are excluded from query metrics but remain in the candidate pool.
