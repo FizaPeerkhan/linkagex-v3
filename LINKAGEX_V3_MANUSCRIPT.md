@@ -6,7 +6,7 @@
 
 LinkageX V3 is a synthetic benchmark for examining potentially related cybercrime complaints, retrieval strategies, and spatiotemporal clustering. The frozen dataset contains 5,000 complaints and 8,219 pairwise ground-truth annotations. This manuscript evaluates seven deterministic retrieval strategies and two DBSCAN variants under a fixed query split and explicitly documented relevance rules.
 
-On the 643 test queries with positive annotations, the identifier→BM25 cascade achieved Precision@10 0.144, Recall@10 0.3591, and MRR 0.5186, compared with 0.1258, 0.3162, and 0.4774 for identifier-only retrieval. Its paired improvements had 95% intervals excluding zero under both query-level and campaign-cluster bootstrap schemes. Adding behaviour and communication did not improve the frozen comparison, and multi-signal RRF underperformed the identifier→BM25 cascade. Geo DBSCAN over-merged incidents, while adding a seven-day temporal constraint produced only a modest precision improvement and a slight recall decrease. These findings are specific to the synthetic benchmark and its deterministic annotations. They do not establish real-world investigative effectiveness, offender identity, campaign membership, or demographic vulnerability.
+On the 643 test queries with annotations designated positive under the benchmark’s relevance policy, the identifier→BM25 cascade achieved Precision@10 0.144, Recall@10 0.3591, and MRR 0.5186, compared with 0.1258, 0.3162, and 0.4774 for identifier-only retrieval. Its paired improvements over identifier-only retrieval had 95% intervals excluding zero under both query-level and campaign-cluster bootstrap schemes. Adding behaviour and communication did not improve the frozen comparison, and multi-signal RRF underperformed the identifier→BM25 cascade. Geo DBSCAN over-merged incidents, while adding a seven-day temporal constraint produced only a modest precision improvement and a slight recall decrease. These findings are specific to the synthetic benchmark and its deterministic annotations. The benchmark evaluates identifier associations and designed relationships, not independent investigative conclusions. They do not establish real-world investigative effectiveness, offender identity, campaign membership, or demographic vulnerability.
 
 **Keywords:** cybercrime complaints; record linkage; information retrieval; BM25; DBSCAN; spatiotemporal clustering; synthetic benchmark; evaluation
 
@@ -14,7 +14,7 @@ On the 643 test queries with positive annotations, the identifier→BM25 cascade
 
 Cybercrime complaint datasets often contain information distributed across narratives, attacker-associated identifiers, communication channels, behavioural descriptions, and incident locations. A central research problem is to identify potentially related complaints without treating every shared signal as proof of a common offender or campaign. This requires separate evaluation of retrieval, clustering, and interpretive claims.
 
-LinkageX V3 extends a preserved 1,020-complaint baseline to a synthetic corpus of 5,000 complaints. The V3 master contains 69 columns, and the pairwise ground truth contains 8,219 annotated pairs. The dataset supports four related but distinct applications: potentially related complaint retrieval, spatiotemporal incident clustering, victim-profile analysis, and explainable investigative support.
+LinkageX V3 extends a preserved 1,020-complaint baseline to a synthetic corpus of 5,000 complaints. The V3 master contains 69 columns, and the pairwise ground truth contains 8,219 annotated pairs. The dataset provides inputs for four related but distinct analytical applications: potentially related complaint retrieval, spatiotemporal incident clustering, victim-profile analysis, and explainable investigative support. Retrieval and clustering are independently evaluated in the frozen benchmark; victim-profile analysis and explainable investigative support are application contexts, not independently evaluated outcomes.
 
 This manuscript addresses four questions:
 
@@ -31,7 +31,7 @@ This is a targeted methodological review, not a systematic or exhaustive literat
 
 ### 2.1 Record linkage
 
-Fellegi and Sunter developed a probabilistic framework for deciding whether records represent the same entity, including rules for accepting, rejecting, or withholding a linkage decision [1]. LinkageX V3 uses deterministic synthetic relationship annotations and feature-based retrieval strategies rather than claiming to implement a complete Fellegi–Sunter probabilistic model. Its evaluation therefore concerns recovery of designed relationships under a specified annotation scheme, not independent validation of real-world identity resolution.
+Fellegi and Sunter developed a probabilistic framework for deciding whether records represent the same entity, including rules for accepting, rejecting, or withholding a linkage decision [1]. LinkageX V3 does not implement probabilistic record linkage. It uses deterministic synthetic relationship annotations and feature-based retrieval strategies rather than claiming to implement a complete Fellegi–Sunter probabilistic model. Its evaluation therefore concerns recovery of designed relationships under a specified annotation scheme, not independent validation of real-world identity resolution.
 
 ### 2.2 Information retrieval and BM25
 
@@ -49,17 +49,27 @@ Reciprocal rank fusion combines rankings from multiple information-retrieval sys
 
 The frozen master contains 5,000 synthetic complaints × 69 columns. The original 1,020 V2 rows are preserved, and the 3,980 new complaints are `LXM-1021`–`LXM-5000`. The pairwise ground truth contains 8,219 pairs × 21 columns. The fixed split contains 3,500 training, 750 validation, and 750 test complaints.
 
-All V3 records are synthetic. For the new complaints, Mistral AI designed donor-based generation and labelling rules, while deterministic code produced records and assigned labels. V2 baseline provenance is undocumented. V3 has deterministic validation but no human review or manual annotation yet. The master fields `reported_digital_identifiers` and `psychological_manipulation_tactics` are empty; pairwise ground-truth relationship labels are populated through deterministic rules.
+All V3 records are synthetic. For the new complaints, AI-assisted design produced the generation and labelling rules; deterministic code generated the records and assigned the labels. V2 baseline provenance is undocumented. V3 has deterministic validation but no human review or manual annotation yet. The master fields `reported_digital_identifiers` and `psychological_manipulation_tactics` are empty; pairwise ground-truth relationship labels are populated through deterministic rules.
 
 Important limitations include donor-template reuse, synthetic identifier values, approximate city-level coordinates, and English/Hinglish language coverage. The master CSV contains 40 blank `crime_category` and `crime_subcategory` values (20 original and 20 new rows); the dataset report displays these as `NON_CYBERCRIME`, so the storage convention must be stated explicitly. `ncrb_crime_head` is blank in 230 rows total: 55 original and 175 new rows. `reported_vulnerability_factors` is `NOT_REPORTED` for all rows, and no demographic vulnerability labels were generated.
 
 Ground-truth campaign IDs, attack-pattern IDs, cluster IDs, pairwise labels, and splits are evaluation resources, never model features. Unannotated pairs remain UNJUDGED rather than negative examples.
 
+### 3.1 Identifier association, designed relationship, and investigative conclusion
+
+The benchmark distinguishes three concepts:
+
+1. **Identifier association:** complaints share a recorded digital identifier.
+2. **Designed relationship:** complaints share a relationship assigned by the synthetic benchmark's construction and annotation rules.
+3. **Investigative conclusion:** a real investigator establishes a relationship using independently assessed evidence.
+
+The frozen benchmark evaluates the first two concepts only. It does not establish the third. In particular, not every `RELATED_BY_DESIGN` pair shares a digital identifier.
+
 ## 4. Methodology
 
 ### 4.1 Analytical separation
 
-LinkageX V3 separates four applications: potentially related complaint retrieval, spatiotemporal incident clustering, victim-profile analysis, and explainable investigative support. These applications do not share one undifferentiated similarity score. Digital identifiers are the primary evidence dimension for complaint linkage; behavioural, communication, crime-category, and spatiotemporal signals are supporting dimensions. No new final numerical score-fusion strategy is selected by this manuscript.
+LinkageX V3 defines four analytical application contexts: potentially related complaint retrieval, spatiotemporal incident clustering, victim-profile analysis, and explainable investigative support. Retrieval and clustering are evaluated separately; victim-profile analysis and explainable investigative support are not independently evaluated outcomes. These contexts do not share one undifferentiated similarity score. As a methodological design principle, digital identifiers are the primary evidence dimension for complaint linkage; this does not imply that identifiers establish offender identity. Behavioural, communication, crime-category, and spatiotemporal signals are supporting dimensions. No new final numerical score-fusion strategy is selected by this manuscript.
 
 The frozen retrieval comparison contains seven deterministic strategies: identifier-only, BM25, behaviour, communication, identifier→BM25 cascade, identifier→behaviour+communication cascade, and multi-signal RRF. The frozen clustering comparison contains geo DBSCAN and ST-DBSCAN.
 
@@ -67,9 +77,9 @@ The frozen retrieval comparison contains seven deterministic strategies: identif
 
 Retrieval relevance labels are exactly `RELATED_BY_DESIGN`, `IDENTIFIER_ASSOCIATED`, and `BEHAVIOURALLY_SIMILAR`. `NO_DIRECT_LINKAGE` and `NON_CYBERCRIME_HARD_NEGATIVE` are designated non-relevant labels under the synthetic benchmark annotation scheme and are tracked separately. `SPATIOTEMPORALLY_RELATED` and `COMMUNICATION_SIMILAR` are context similarities, not linkage relevance labels.
 
-The fixed test split contains 750 queries. Of these, 643 have positive annotations and are evaluated; 107 have no positive annotation and are excluded from query metrics but remain in the candidate pool. The frozen candidate pool is all other complaints in the corpus, so the protocol is full-corpus retrieval rather than a split-isolated candidate-pool evaluation.
+The fixed test split contains 750 queries. Of these, 643 have annotations designated positive under the benchmark’s relevance policy and are evaluated; 107 have no such designated positive annotation and are excluded from query metrics but remain in the candidate pool. These designations are synthetic benchmark labels, not independently human-confirmed relationships. The frozen candidate pool is all other complaints in the corpus, so the protocol is full-corpus retrieval rather than a split-isolated candidate-pool evaluation.
 
-Precision@10 is `hits / 10` for every query. Unjudged retrieved items receive no relevance credit, making Precision@10 a conservative estimate under incomplete judgments. Recall@10 and MRR are judgment-relative metrics measured against known positive annotations. Query bootstrap uses seed 42 with 1,000 resamples; campaign-cluster bootstrap uses seed 43 with 1,000 resamples over 168 groups: 125 campaign groups and 43 singleton query groups.
+Precision@10 is `hits / 10` for every query. Unjudged retrieved items receive no relevance credit, making Precision@10 a conservative estimate under incomplete judgments. Recall@10 and MRR are judgment-relative metrics measured against annotations designated positive under the benchmark’s relevance policy. Query bootstrap uses seed 42 with 1,000 resamples; campaign-cluster bootstrap uses seed 43 with 1,000 resamples over 168 groups: 125 campaign groups and 43 singleton query groups.
 
 ### 4.3 Clustering evaluation
 
@@ -90,6 +100,8 @@ The following are means on the 643 evaluated test queries. Brackets are query-bo
 | `cascade_identifier_bm25` | **0.144 [0.1325, 0.1557]** | **0.3591 [0.331, 0.3863]** | **0.5186 [0.4812, 0.5531]** | 0.031 | 8.529 |
 | `cascade_identifier_behaviour_communication` | 0.1383 [0.1255, 0.1521] | 0.343 [0.3116, 0.3711] | 0.4839 [0.4466, 0.5199] | 0.098 | 8.519 |
 | `multisignal_fusion_rrf` | 0.1089 [0.0967, 0.1212] | 0.2511 [0.2244, 0.2777] | 0.3048 [0.2734, 0.3379] | 0.087 | 8.824 |
+
+Incomplete pairwise annotation limits interpretation of these strategies. BM25, behaviour, communication, and RRF retrieve many unjudged items on average. Under the fixed Precision@10 denominator, those items receive no relevance credit; they are not confirmed false positives. Precision@10 is therefore conservative, while Recall@10 and MRR remain judgment-relative.
 
 ### 5.2 Campaign-cluster uncertainty
 
@@ -138,13 +150,13 @@ Adding behaviour and communication to the identifier→BM25 cascade did not impr
 
 The clustering results show substantial over-merging. Adding the seven-day constraint improved pairwise precision only modestly, from 0.0790 to 0.0914, while recall decreased slightly from 1.0000 to 0.9955. Geographical and temporal proximity alone are therefore insufficient to reproduce the designed spatiotemporal groupings, and proximity clusters must not be interpreted as campaigns or offender groups.
 
-The evaluation also has important inferential boundaries. Results are conditional on queries with positive annotations; unjudged pairs are not confirmed negatives; Precision@10 is conservative under incomplete judgments; and the candidate pool is full-corpus rather than split-isolated. Annotation–feature alignment means that some results partly measure recovery of deterministic annotation rules rather than independent discovery of unknown relationships. Query-level bootstrap may underestimate campaign dependence, which is why campaign-cluster intervals are reported alongside it.
+The evaluation also has important inferential boundaries. Results are conditional on queries with annotations designated positive under the benchmark’s relevance policy; unjudged pairs are not confirmed negatives; Precision@10 is conservative under incomplete judgments; and the candidate pool is full-corpus rather than split-isolated. Annotation–feature alignment means that some results partly measure recovery of deterministic annotation rules rather than independent discovery of unknown relationships. Query-level bootstrap may underestimate campaign dependence, which is why campaign-cluster intervals are reported alongside it.
 
 The exploratory Colab workbench is not part of these evaluated findings. Its full-corpus retrieval, RRF and identifier-first alternatives, semantic backends, all-master clustering, victim-profile tables, and identifier-network communities are exploratory outputs. They must not be used to claim benchmark superiority, real-world effectiveness, vulnerability, campaign membership, or offender identity.
 
 ## 7. Limitations and Claim Boundaries
 
-The manuscript’s claims are limited by synthetic data, deterministic annotations, donor-template reuse, undocumented V2 provenance, absence of human review, incomplete pairwise judgments, full-corpus candidate retrieval, and annotation–feature alignment. Cluster ground truth covers new complaints only. Missing crime-category and NCRB-head values require explicit reporting rather than interpretation as evidence of dissimilarity.
+The manuscript’s claims are limited by synthetic data, deterministic annotations, donor-template reuse, undocumented V2 provenance, absence of human review, incomplete pairwise judgments, full-corpus candidate retrieval, and annotation–feature alignment. Because annotations are deterministic, some evaluation results measure recovery of designed annotation rules rather than independent discovery of previously unknown investigative relationships. Cluster ground truth covers new complaints only. Missing crime-category and NCRB-head values require explicit reporting rather than interpretation as evidence of dissimilarity.
 
 The manuscript does not claim real-world crime statistics, real-world investigative effectiveness, common offender identity from shared identifiers, campaign membership from proximity or network communities, demographic vulnerability or susceptibility, or a new final numerical fusion strategy. Exploratory workbench outputs are not evaluated benchmark results.
 
@@ -158,7 +170,7 @@ These findings are defensible only within the synthetic benchmark and its docume
 
 The frozen repository is `FizaPeerkhan/linkagex-v3`. The manuscript baseline is merge commit `92742c579e3e623a33d00bfac1da84fc2087ba2c` (PR #9). `V3_METHODOLOGY_FREEZE.md` records the frozen artifact inventory and SHA-256 hashes; `RESULTS_AND_EVALUATION_V3.md` records the complete evaluation tables and interpretation boundaries.
 
-The frozen baseline can be reproduced with `python3 evaluation/run_evaluation.py` from the repository root. The script writes evaluation outputs, so an isolated copy should be used when preserving committed outputs. Query bootstrap seed 42 and campaign-cluster bootstrap seed 43 each use 1,000 resamples. At the implementation freeze, the executable feature audit and negative self-test passed, 20 focused workbench tests passed, and the complete exploratory notebook executed on all 5,000 V3 rows. No CI checks were configured; these were local/manual validations.
+The frozen baseline can be reproduced with `python3 evaluation/run_evaluation.py` from the repository root. The command and baseline commit were verified against the frozen repository, and an isolated execution reproduced `EVALUATION_REPORT.md`, `retrieval_metrics_by_query.csv`, and `clustering_assignments.csv` byte-for-byte. The script writes evaluation outputs, so an isolated copy should be used when preserving committed outputs. Query bootstrap seed 42 and campaign-cluster bootstrap seed 43 each use 1,000 resamples. At the implementation freeze, the executable feature audit and negative self-test passed, 20 focused workbench tests passed, and the complete exploratory notebook executed on all 5,000 V3 rows. No CI checks were configured; these were local/manual validations.
 
 ## References
 
