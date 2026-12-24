@@ -1,13 +1,14 @@
 # LinkageX V3 exploratory Colab workbench
 
-This directory contains one Colab notebook, a shared analysis module, focused tests, and dependency documentation for seven exploratory LinkageX research tracks.
+This directory contains the exploratory analysis workbench, a standalone complaint-ID viewer, a shared analysis module, focused tests, and dependency documentation for LinkageX research tracks.
 
-**Evaluation status:** every notebook output is exploratory. The notebook does not reproduce, replace, or modify the frozen evaluated baseline in `evaluation/EVALUATION_REPORT.md`. Full-corpus retrieval and network analysis are transductive demonstrations, not benchmark evaluations.
+**Evaluation status:** every notebook output is exploratory. The notebooks do not replace or modify the frozen evaluated baseline in `evaluation/EVALUATION_REPORT.md`. Full-corpus retrieval and network analysis are transductive demonstrations, not benchmark evaluations; the complaint-ID viewer only replays the frozen ranking for inspection.
 
 ## Files
 
 - `LinkageX_V3_Analysis.ipynb` — notebook with setup, seven exploratory analysis sections, a separate evaluation-only join, and overwrite-safe CSV export.
-- `linkagex_analysis.py` — reusable loading, retrieval, clustering, similarity, victim-profile, network, and export functions.
+- `LinkageX_Complaint_Explanation.ipynb` — standalone complaint-ID viewer for an exploratory replay of the frozen identifier→BM25 cascade.
+- `linkagex_analysis.py` — reusable loading, retrieval, clustering, similarity, victim-profile, network, cascade-explanation, and export functions.
 - `test_linkagex_analysis.py` — focused `unittest` coverage for methodological and implementation corrections.
 - `requirements.txt` — core scientific Python dependencies for Colab or a local environment.
 
@@ -20,6 +21,12 @@ This directory contains one Colab notebook, a shared analysis module, focused te
 
 For a local notebook session, set `DATA_DIR` to the directory containing the CSVs. If the notebook is run from the repository root, the setup cell also finds `colab/linkagex_analysis.py` automatically.
 
+## Complaint-ID explanation viewer
+
+Open `LinkageX_Complaint_Explanation.ipynb` and set `QUERY_ID` in the input cell (the default is `LXM-0014`). The viewer loads only `LINKAGEX_MASTER_CASES_V3.csv`; it does not read pairwise, split, cluster, or other annotation files. Before constructing the retriever, `select_viewer_input_columns` applies an explicit input-column allowlist and removes ground-truth and annotation columns. The viewer displays each candidate's cascade reason, shared identifier and text evidence, complaint text, and separately labelled context. The context is not used by the cascade.
+
+This viewer is an exploratory replay of the frozen cascade ranking, not a new benchmark evaluation. It does not write or modify frozen datasets or evaluation outputs.
+
 The core dependencies are normally preinstalled in Colab. To install them explicitly:
 
 ```python
@@ -31,6 +38,7 @@ The core dependencies are normally preinstalled in Colab. To install them explic
 | Notebook section | Shared module entry points | Interpretation boundary |
 | --- | --- | --- |
 | Similar complaint retrieval | `HybridRetriever`, `BM25Index` | Exploratory full-corpus demonstration only; no relevance metrics, split evaluation, or baseline comparison |
+| Complaint-ID explanation viewer | `cascade_identifier_bm25`, `explain_cascade`, `explain_complaint` | Exploratory replay of the frozen identifier→BM25 ranking; context fields are not cascade inputs |
 | Geographical and spatiotemporal clustering | `geographical_clustering`, `spatiotemporal_clustering`, `haversine_km`, `count_clusters` | All eligible master complaints; approximate coordinates and illustrative parameters; predicted clusters are not campaigns |
 | Temporal similarity | `temporal_similarity` | Absolute elapsed times and an exploratory window score, not a validated linkage score |
 | Communication patterns | `communication_similarity`, `communication_pattern_summary` | Descriptive multi-label channel comparisons, not evaluated relationship labels |
@@ -40,7 +48,9 @@ The core dependencies are normally preinstalled in Colab. To install them explic
 
 ## Retrieval and identifier policy
 
-RRF and the identifier-first cascade are separate **experimental alternatives**, not a selected final numerical score-fusion strategy. The notebook displays both without performance claims and does not claim superiority over the frozen identifier→BM25 cascade.
+In `LinkageX_V3_Analysis.ipynb`, RRF and the identifier-first cascade are separate **experimental alternatives**, not a selected final numerical score-fusion strategy. The notebook displays both without performance claims and does not claim superiority over the frozen identifier→BM25 cascade.
+
+`LinkageX_Complaint_Explanation.ipynb` is different: it replays the frozen identifier→BM25 cascade itself for inspection. Its `identifier_match` and `bm25_fill` reasons describe that replay, while the separate context fields remain outside the cascade. Neither notebook turns this exploratory display into a benchmark evaluation.
 
 Shared identifier evidence reports `query_fields` and `candidate_fields` separately, using only the fields present on each complaint rather than corpus-wide field provenance.
 
@@ -91,7 +101,7 @@ From the repository root:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s colab -p 'test_*.py' -v
-python3 -c "import json; json.load(open('colab/LinkageX_V3_Analysis.ipynb'))"
+python3 -c "import json; [json.load(open(path)) for path in ['colab/LinkageX_V3_Analysis.ipynb', 'colab/LinkageX_Complaint_Explanation.ipynb']]"
 ```
 
 The tests use synthetic in-memory frames and temporary directories; they do not modify frozen datasets or merged evaluation outputs.

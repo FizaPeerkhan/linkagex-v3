@@ -47,6 +47,24 @@ ATTACKER_FIELDS = (
     "attacker_crypto_wallets",
     "other_attacker_identifiers",
 )
+VIEWER_INPUT_COLUMNS = (
+    "complaint_id",
+    "complaint_text",
+    "behavioural_tags",
+    "modus_operandi",
+    "deception_method",
+    *ATTACKER_FIELDS,
+    "communication_channel",
+    "primary_communication_channel",
+    "communication_sequence",
+    "incident_start_timestamp",
+    "incident_time_of_day",
+    "incident_latitude",
+    "incident_longitude",
+    "incident_city",
+    "incident_district",
+    "incident_state",
+)
 VICTIM_GROUP_COLUMNS = {
     "victim_age_group",
     "victim_gender",
@@ -74,9 +92,17 @@ def load_v3_data(data_dir):
     return frames
 
 
+def select_viewer_input_columns(master):
+    """Select only fields permitted for the complaint-ID explanation viewer."""
+    columns = [column for column in VIEWER_INPUT_COLUMNS if column in master.columns]
+    return master.loc[:, columns].copy()
+
+
 def parse_list(value):
     """Parse JSON or Python-list values while preserving empty values as lists."""
     if value is None:
+        return []
+    if not isinstance(value, (list, tuple, set)) and pd.isna(value):
         return []
     if isinstance(value, (list, tuple, set)):
         return [str(item).strip() for item in value if str(item).strip()]
@@ -117,7 +143,15 @@ def _require_columns(frame, columns, name):
 
 
 def _present(value):
-    return bool(str(value).strip()) and str(value).strip().lower() not in {"nan", "none"}
+    if value is None:
+        return False
+    try:
+        if pd.isna(value):
+            return False
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip()
+    return bool(text) and text.lower() not in {"nan", "none"}
 
 
 def _is_classified_cybercrime(value):
@@ -399,6 +433,211 @@ class HybridRetriever:
             }
             for value in sorted(shared)
         ]
+
+    def cascade_identifier_bm25(self, query_id, k=10):
+        """Replay the frozen identifier→BM25 cascade using complaint fields only."""
+        if k < 0:
+            raise ValueError("k must be non-negative")
+        if query_id not in self.position:
+            raise ValueError(f"Unknown query_id: {query_id}")
+        identifier_ranking = [
+            cid
+            for cid, _ in sorted(
+                self.identifier_scores(query_id).items(),
+                key=lambda item: (-item[1], item[0]),
+            )
+        ]
+        selected = identifier_ranking[:k]
+        if len(selected) < k:
+            selected_set = set(selected)
+            bm25_ranking = [
+                cid
+                for cid, _ in sorted(
+                    self.bm25_scores(query_id).items(),
+                    key=lambda item: (-item[1], item[0]),
+                )
+            ]
+            selected.extend(cid for cid in bm25_ranking if cid not in selected_set)
+        return selected[:k]
+
+    def cascade_rank(self, query_id, k=10):
+        """Return candidate IDs in frozen-cascade order."""
+        return self.cascade_identifier_bm25(query_id, k=k)
+
+    @staticmethod
+    def _finite_number(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    def _cascade_context(self, query_id, candidate_id):
+        query_row = self.master.iloc[self.position[query_id]]
+        candidate_row = self.master.iloc[self.position[candidate_id]]
+        context = {}
+
+        query_tags = self.behaviour_tags[query_id]
+        candidate_tags = self.behaviour_tags[candidate_id]
+        query_modus = self.modus_tokens[query_id]
+        candidate_modus = self.modus_tokens[candidate_id]
+        query_deception = self.deception_methods[query_id]
+        candidate_deception = self.deception_methods[candidate_id]
+        behaviour = {}
+        if query_tags or candidate_tags:
+            behaviour["shared_tags"] = sorted(query_tags & candidate_tags)
+            behaviour["tag_overlap"] = len(query_tags & candidate_tags)
+        if query_modus or candidate_modus:
+            modus_union = query_modus | candidate_modus
+            behaviour["modus_jaccard"] = (
+                len(query_modus & candidate_modus) / len(modus_union) if modus_union else 0.0
+            )
+        if _present(query_deception) or _present(candidate_deception):
+            behaviour["deception_method_match"] = bool(
+                _present(query_deception) and query_deception == candidate_deception
+            )
+        if behaviour:
+            context["behaviour"] = behaviour
+
+        query_channels = set(parse_list(query_row.get("communication_channel", "")))
+        candidate_channels = set(parse_list(candidate_row.get("communication_channel", "")))
+        query_primary = query_row.get("primary_communication_channel", "")
+        candidate_primary = candidate_row.get("primary_communication_channel", "")
+        query_sequence = parse_sequence(query_row.get("communication_sequence", ""))
+        candidate_sequence = parse_sequence(candidate_row.get("communication_sequence", ""))
+        communication = {}
+        if query_channels or candidate_channels:
+            channel_union = query_channels | candidate_channels
+            communication["shared_channels"] = sorted(query_channels & candidate_channels)
+            communication["jaccard"] = (
+                len(query_channels & candidate_channels) / len(channel_union)
+                if channel_union
+                else 0.0
+            )
+        if _present(query_primary) or _present(candidate_primary):
+            communication["primary_channel_match"] = bool(
+                _present(query_primary) and query_primary == candidate_primary
+            )
+        if query_sequence or candidate_sequence:
+            communication["sequence_match"] = bool(
+                query_sequence and candidate_sequence and query_sequence == candidate_sequence
+            )
+        if communication:
+            context["communication"] = communication
+
+        query_timestamp_value = query_row.get("incident_start_timestamp", "")
+        candidate_timestamp_value = candidate_row.get("incident_start_timestamp", "")
+        query_timestamp = (
+            pd.to_datetime(query_timestamp_value, errors="coerce", utc=True)
+            if _present(query_timestamp_value)
+            else pd.NaT
+        )
+        candidate_timestamp = (
+            pd.to_datetime(candidate_timestamp_value, errors="coerce", utc=True)
+            if _present(candidate_timestamp_value)
+            else pd.NaT
+        )
+        temporal = {}
+        if not pd.isna(query_timestamp) and not pd.isna(candidate_timestamp):
+            temporal["delta_days"] = abs((candidate_timestamp - query_timestamp).total_seconds()) / 86400
+        query_time_of_day = query_row.get("incident_time_of_day", "")
+        candidate_time_of_day = candidate_row.get("incident_time_of_day", "")
+        if _present(query_time_of_day) or _present(candidate_time_of_day):
+            temporal["same_time_of_day"] = bool(
+                _present(query_time_of_day) and query_time_of_day == candidate_time_of_day
+            )
+        if temporal:
+            context["temporal"] = temporal
+
+        query_latitude = self._finite_number(query_row.get("incident_latitude", ""))
+        query_longitude = self._finite_number(query_row.get("incident_longitude", ""))
+        candidate_latitude = self._finite_number(candidate_row.get("incident_latitude", ""))
+        candidate_longitude = self._finite_number(candidate_row.get("incident_longitude", ""))
+        geographical = {}
+        if None not in (query_latitude, query_longitude, candidate_latitude, candidate_longitude):
+            geographical["distance_km"] = float(
+                haversine_km(
+                    query_latitude,
+                    query_longitude,
+                    candidate_latitude,
+                    candidate_longitude,
+                )
+            )
+        for column, label in (
+            ("incident_city", "city"),
+            ("incident_district", "district"),
+            ("incident_state", "state"),
+        ):
+            query_value = query_row.get(column, "")
+            candidate_value = candidate_row.get(column, "")
+            if _present(query_value) or _present(candidate_value):
+                geographical[f"same_{label}"] = bool(
+                    _present(query_value) and query_value == candidate_value
+                )
+        if geographical:
+            context["geographical"] = geographical
+        return context
+
+    def explain_complaint(self, query_id, candidate_id):
+        """Return identifier and text evidence plus explicitly separate context."""
+        if query_id not in self.position:
+            raise ValueError(f"Unknown query_id: {query_id}")
+        if candidate_id not in self.position:
+            raise ValueError(f"Unknown candidate_id: {candidate_id}")
+        context = self._cascade_context(query_id, candidate_id)
+        query_terms = set(self.bm25.tokens[self.position[query_id]])
+        candidate_terms = set(self.bm25.tokens[self.position[candidate_id]])
+        return {
+            "query_id": query_id,
+            "candidate_id": candidate_id,
+            "shared_identifiers": sorted(
+                self.identifier_values[query_id] & self.identifier_values[candidate_id]
+            ),
+            "shared_identifier_evidence": self.shared_identifier_evidence(query_id, candidate_id),
+            "shared_text_terms": sorted(query_terms & candidate_terms),
+            "complaint_text": self.texts[self.position[candidate_id]],
+            "behaviour_context": context.get("behaviour", {}),
+            "communication_context": context.get("communication", {}),
+            "temporal_context": context.get("temporal", {}),
+            "geographical_context": context.get("geographical", {}),
+        }
+
+    def explain_cascade(self, query_id, k=10):
+        """Return cascade reasons and evidence without treating context as cascade input."""
+        candidate_ids = self.cascade_identifier_bm25(query_id, k=k)
+        identifier_scores = self.identifier_scores(query_id)
+        bm25_scores = self.bm25_scores(query_id)
+        rows = []
+        for rank, candidate_id in enumerate(candidate_ids, start=1):
+            row = self.explain_complaint(query_id, candidate_id)
+            row.update(
+                {
+                    "rank": rank,
+                    "cascade_reason": (
+                        "identifier_match" if candidate_id in identifier_scores else "bm25_fill"
+                    ),
+                    "identifier_score": identifier_scores.get(candidate_id, 0.0),
+                    "bm25_score": bm25_scores.get(candidate_id, 0.0),
+                }
+            )
+            rows.append(row)
+        columns = [
+            "query_id",
+            "candidate_id",
+            "rank",
+            "cascade_reason",
+            "identifier_score",
+            "bm25_score",
+            "shared_identifiers",
+            "shared_identifier_evidence",
+            "shared_text_terms",
+            "complaint_text",
+            "behaviour_context",
+            "communication_context",
+            "temporal_context",
+            "geographical_context",
+        ]
+        return pd.DataFrame(rows, columns=columns)
 
 
 def haversine_km(lat1, lon1, lat2, lon2):

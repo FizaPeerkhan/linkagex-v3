@@ -306,6 +306,184 @@ class ColabAnalysisTests(unittest.TestCase):
         notebook_text = "\n".join("".join(cell["source"]) for cell in notebook()["cells"])
         self.assertIn(formula, notebook_text)
 
+    def test_cascade_replays_identifier_then_bm25_with_provenance(self):
+        master = make_master(
+            [
+                make_row("Q", complaint_text="shared alpha beta", attacker_phone_numbers='["SHARED"]'),
+                make_row("A", complaint_text="shared alpha gamma", attacker_phone_numbers='["SHARED"]'),
+                make_row("B", complaint_text="shared alpha delta"),
+                make_row("C", complaint_text="unrelated words"),
+            ]
+        )
+        retriever = lx.HybridRetriever(master)
+        self.assertEqual(retriever.cascade_identifier_bm25("Q", k=3), ["A", "B"])
+        self.assertEqual(retriever.cascade_rank("Q", k=3), ["A", "B"])
+        explanations = retriever.explain_cascade("Q", k=3)
+        self.assertEqual(explanations["candidate_id"].tolist(), ["A", "B"])
+        self.assertEqual(explanations["cascade_reason"].tolist(), ["identifier_match", "bm25_fill"])
+        first = explanations.iloc[0]
+        self.assertEqual(first["shared_identifiers"], ["SHARED"])
+        self.assertEqual(
+            first["shared_identifier_evidence"],
+            [
+                {
+                    "identifier": "SHARED",
+                    "query_fields": ["attacker_phone_numbers"],
+                    "candidate_fields": ["attacker_phone_numbers"],
+                }
+            ],
+        )
+        self.assertEqual(first["shared_text_terms"], ["alpha", "shared"])
+        self.assertEqual(explanations.iloc[1]["shared_identifiers"], [])
+        self.assertIn("alpha", explanations.iloc[1]["shared_text_terms"])
+
+    def test_cascade_explanations_handle_empty_optional_context(self):
+        required = ["complaint_id", "complaint_text", "behavioural_tags", "modus_operandi", "deception_method"]
+        rows = []
+        for complaint_id, text, identifier in (
+            ("Q", "alpha query", "SHARED"),
+            ("A", "beta candidate", "SHARED"),
+        ):
+            row = {column: "" for column in required + list(lx.ATTACKER_FIELDS)}
+            row.update(
+                complaint_id=complaint_id,
+                complaint_text=text,
+                behavioural_tags="[]",
+                attacker_phone_numbers=f'["{identifier}"]',
+            )
+            rows.append(row)
+        frame = pd.DataFrame(rows)
+        for column in (
+            "communication_channel",
+            "primary_communication_channel",
+            "communication_sequence",
+            "incident_start_timestamp",
+            "incident_time_of_day",
+            "incident_latitude",
+            "incident_longitude",
+            "incident_city",
+            "incident_district",
+            "incident_state",
+        ):
+            frame[column] = pd.NA
+        retriever = lx.HybridRetriever(frame)
+        explanation = retriever.explain_complaint("Q", "A")
+        self.assertEqual(explanation["shared_text_terms"], [])
+        for field in (
+            "behaviour_context",
+            "communication_context",
+            "temporal_context",
+            "geographical_context",
+        ):
+            self.assertEqual(explanation[field], {})
+        self.assertEqual(retriever.cascade_identifier_bm25("Q", k=1), ["A"])
+        self.assertTrue(retriever.explain_cascade("Q", k=0).empty)
+        with self.assertRaises(ValueError):
+            retriever.explain_cascade("UNKNOWN")
+
+    def test_cascade_explanations_ignore_every_master_annotation_field(self):
+        master = make_master(
+            [
+                make_row("Q", complaint_text="shared alpha", attacker_phone_numbers='["SHARED"]'),
+                make_row("A", complaint_text="shared beta", attacker_phone_numbers='["SHARED"]'),
+                make_row("B", complaint_text="shared gamma"),
+            ]
+        )
+        annotation_columns = [
+            "ground_truth_campaign_id",
+            "synthetic_scenario_id",
+            "attack_pattern_id",
+            "spatiotemporal_cluster_id",
+            "reported_digital_identifiers",
+            "psychological_manipulation_tactics",
+            "relationship_label",
+        ]
+        for column in annotation_columns:
+            if column not in master.columns:
+                master[column] = ""
+        retriever = lx.HybridRetriever(master)
+        expected_rank = retriever.cascade_identifier_bm25("Q", k=3)
+        expected_explanations = retriever.explain_cascade("Q", k=3)
+        for column in annotation_columns:
+            changed = master.copy()
+            changed[column] = "CHANGED_ANNOTATION"
+            changed_retriever = lx.HybridRetriever(changed)
+            self.assertEqual(changed_retriever.cascade_identifier_bm25("Q", k=3), expected_rank)
+            pd.testing.assert_frame_equal(
+                changed_retriever.explain_cascade("Q", k=3), expected_explanations
+            )
+        without_annotations = master.drop(columns=annotation_columns)
+        reduced_retriever = lx.HybridRetriever(without_annotations)
+        self.assertEqual(reduced_retriever.cascade_identifier_bm25("Q", k=3), expected_rank)
+        pd.testing.assert_frame_equal(
+            reduced_retriever.explain_cascade("Q", k=3), expected_explanations
+        )
+
+    def test_cascade_context_does_not_change_ranking(self):
+        rows = [
+            make_row(
+                "Q",
+                complaint_text="shared alpha",
+                behavioural_tags='["TAG_Q"]',
+                incident_start_timestamp="2026-01-01T00:00:00+05:30",
+            ),
+            make_row(
+                "A",
+                complaint_text="shared beta",
+                behavioural_tags='["TAG_A"]',
+                communication_channel='["PHONE_CALL"]',
+                incident_start_timestamp="2026-01-02T00:00:00+05:30",
+            ),
+            make_row("B", complaint_text="shared gamma"),
+        ]
+        master = make_master(rows)
+        changed = master.copy()
+        changed["behavioural_tags"] = '["DIFFERENT"]'
+        changed["communication_channel"] = '["DIFFERENT"]'
+        changed["incident_start_timestamp"] = "not-a-date"
+        changed["incident_latitude"] = ""
+        changed["incident_longitude"] = ""
+        first = lx.HybridRetriever(master)
+        second = lx.HybridRetriever(changed)
+        self.assertEqual(first.cascade_identifier_bm25("Q", k=3), second.cascade_identifier_bm25("Q", k=3))
+        self.assertNotEqual(
+            first.explain_complaint("Q", "A")["behaviour_context"],
+            second.explain_complaint("Q", "A")["behaviour_context"],
+        )
+
+    def test_complaint_viewer_notebook_is_master_only(self):
+        path = Path(__file__).with_name("LinkageX_Complaint_Explanation.ipynb")
+        viewer = json.loads(path.read_text(encoding="utf-8"))
+        code = "\n".join(
+            "".join(cell["source"]) for cell in viewer["cells"] if cell["cell_type"] == "code"
+        )
+        self.assertIn('QUERY_ID = "LXM-0014"', code)
+        self.assertIn("explain_cascade", code)
+        self.assertIn("master_path", code)
+        self.assertIn("select_viewer_input_columns", code)
+        self.assertNotIn("load_v3_data", code)
+        self.assertNotIn("PAIRWISE", code.upper())
+        self.assertNotIn("LINKAGEX_SPLITS", code.upper())
+        all_text = "\n".join("".join(cell["source"]) for cell in viewer["cells"])
+        self.assertIn("not a benchmark evaluation", all_text)
+
+        master = make_master([make_row("Q"), make_row("A")])
+        forbidden_columns = {
+            "ground_truth_campaign_id",
+            "synthetic_scenario_id",
+            "attack_pattern_id",
+            "spatiotemporal_cluster_id",
+            "reported_digital_identifiers",
+            "psychological_manipulation_tactics",
+            "relationship_label",
+        }
+        for column in forbidden_columns:
+            master[column] = "FORBIDDEN"
+        self.assertTrue(forbidden_columns.isdisjoint(lx.VIEWER_INPUT_COLUMNS))
+        retriever = lx.HybridRetriever(lx.select_viewer_input_columns(master))
+        self.assertTrue(forbidden_columns.isdisjoint(retriever.master.columns))
+        self.assertTrue(set(retriever.master.columns).issubset(set(lx.VIEWER_INPUT_COLUMNS)))
+
 
 if __name__ == "__main__":
     unittest.main()
