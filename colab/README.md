@@ -23,7 +23,7 @@ For a local notebook session, set `DATA_DIR` to the directory containing the CSV
 
 ## Complaint-ID explanation viewer
 
-Open `LinkageX_Complaint_Explanation.ipynb` and set `QUERY_ID` in the input cell (the default is `LXM-0014`). The viewer loads only `LINKAGEX_MASTER_CASES_V3.csv`; it does not read pairwise, split, cluster, or other annotation files. It displays each candidate's cascade reason, shared identifier and text evidence, complaint text, and separately labelled context. The context is not used by the cascade.
+Open `LinkageX_Complaint_Explanation.ipynb` and set `QUERY_ID` in the input cell (the default is `LXM-0014`). The viewer loads only `LINKAGEX_MASTER_CASES_V3.csv`; it does not read pairwise, split, cluster, or other annotation files. Before constructing the retriever, `select_viewer_input_columns` applies an explicit input-column allowlist and removes ground-truth and annotation columns. The viewer displays each candidate's cascade reason, shared identifier and text evidence, complaint text, and separately labelled context. The context is not used by the cascade.
 
 This viewer is an exploratory replay of the frozen cascade ranking, not a new benchmark evaluation. It does not write or modify frozen datasets or evaluation outputs.
 

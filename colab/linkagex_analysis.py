@@ -47,6 +47,24 @@ ATTACKER_FIELDS = (
     "attacker_crypto_wallets",
     "other_attacker_identifiers",
 )
+VIEWER_INPUT_COLUMNS = (
+    "complaint_id",
+    "complaint_text",
+    "behavioural_tags",
+    "modus_operandi",
+    "deception_method",
+    *ATTACKER_FIELDS,
+    "communication_channel",
+    "primary_communication_channel",
+    "communication_sequence",
+    "incident_start_timestamp",
+    "incident_time_of_day",
+    "incident_latitude",
+    "incident_longitude",
+    "incident_city",
+    "incident_district",
+    "incident_state",
+)
 VICTIM_GROUP_COLUMNS = {
     "victim_age_group",
     "victim_gender",
@@ -72,6 +90,12 @@ def load_v3_data(data_dir):
     if "master" not in frames:
         raise FileNotFoundError(f"Missing {FILE_NAMES['master']} in {data_dir}")
     return frames
+
+
+def select_viewer_input_columns(master):
+    """Select only fields permitted for the complaint-ID explanation viewer."""
+    columns = [column for column in VIEWER_INPUT_COLUMNS if column in master.columns]
+    return master.loc[:, columns].copy()
 
 
 def parse_list(value):

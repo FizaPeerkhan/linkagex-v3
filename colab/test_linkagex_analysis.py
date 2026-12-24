@@ -460,11 +460,29 @@ class ColabAnalysisTests(unittest.TestCase):
         self.assertIn('QUERY_ID = "LXM-0014"', code)
         self.assertIn("explain_cascade", code)
         self.assertIn("master_path", code)
+        self.assertIn("select_viewer_input_columns", code)
         self.assertNotIn("load_v3_data", code)
         self.assertNotIn("PAIRWISE", code.upper())
         self.assertNotIn("LINKAGEX_SPLITS", code.upper())
         all_text = "\n".join("".join(cell["source"]) for cell in viewer["cells"])
         self.assertIn("not a benchmark evaluation", all_text)
+
+        master = make_master([make_row("Q"), make_row("A")])
+        forbidden_columns = {
+            "ground_truth_campaign_id",
+            "synthetic_scenario_id",
+            "attack_pattern_id",
+            "spatiotemporal_cluster_id",
+            "reported_digital_identifiers",
+            "psychological_manipulation_tactics",
+            "relationship_label",
+        }
+        for column in forbidden_columns:
+            master[column] = "FORBIDDEN"
+        self.assertTrue(forbidden_columns.isdisjoint(lx.VIEWER_INPUT_COLUMNS))
+        retriever = lx.HybridRetriever(lx.select_viewer_input_columns(master))
+        self.assertTrue(forbidden_columns.isdisjoint(retriever.master.columns))
+        self.assertTrue(set(retriever.master.columns).issubset(set(lx.VIEWER_INPUT_COLUMNS)))
 
 
 if __name__ == "__main__":
